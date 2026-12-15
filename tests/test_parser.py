@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from plare.exception import ParsingError
-from plare.parser import EOS, Parser
+from plare.parser import EOS, Parser, ParseSession
 from plare.token import Token
 
 
@@ -140,6 +140,14 @@ def test_session_builds_the_same_tree_as_parse_and_closes() -> None:
         session.offer(number)
     with pytest.raises(RuntimeError):
         session.finish()
+
+
+def test_session_returns_a_token_passed_through_by_the_start_rule() -> None:
+    parser = Parser[Tree]({"num": [([NUM], None, [0])]}, cache_dir=None)
+    session = ParseSession(parser, "num")
+    number = NUM("7", lineno=1, offset=0)
+    session.offer(number)
+    assert session.finish() is number
 
 
 def test_sessions_keep_interleaved_inputs_independent() -> None:

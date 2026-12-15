@@ -24,7 +24,6 @@ import json
 import os
 from collections import deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import (
@@ -1162,8 +1161,9 @@ def write_parse_table_cache[T](
 class Parser[T]:
     """LALR(1) parser that builds a parse table from a grammar and drives LR parsing.
 
-    Construct a ``Parser`` once from a grammar dict; then call ``parse``
-    repeatedly for different inputs.
+    Construct a ``Parser`` once from a grammar dict and reuse it for different
+    inputs.  Call ``parse`` with an iterable of tokens or ``start`` to supply
+    one token at a time.
 
     Grammar format::
 
@@ -1568,9 +1568,58 @@ class Parser[T]:
         ) from None
 
     def start(self, var: str) -> ParseSession[T]:
-        """Start an independent parse, raising ParsingError for an unknown rule."""
+        """Start parsing ``var`` one token at a time.
+
+        Args:
+            var: The entry non-terminal to parse.
+
+        Returns:
+            A new ``ParseSession`` ready to receive its first token or end of input.
+
+        Raises:
+            ParsingError: If ``var`` is not a rule in the grammar.
+        """
+        return ParseSession(self, var)
+
+
+class ParseSession[T]:
+    """LR parsing state for a single input.
+
+    ``parser.start(var)`` creates a ``ParseSession(parser, var)`` for the entry
+    non-terminal ``var``.  Sessions share the parser's table and keep independent
+    stacks, so calls to different sessions can be interleaved.
+
+    Call ``offer`` for each token in source order, then call ``finish`` once at
+    end of input.  The session closes when ``finish`` returns or when either
+    method raises an exception, including one raised by a semantic action.
+
+    Example::
+
+        session = parser.start("exp")
+        for token in lexer.lex("start", "1 + 2"):
+            session.offer(token)
+        result = session.finish()
+
+    Attributes:
+        table: The LR action/goto table shared with the parser.
+        var: The entry non-terminal for this input.
+        stack: LR state ids, with the current state at the top.
+        symbols: Shifted tokens and values produced by reductions.
+        last_token: The most recently shifted token, or ``None`` before the
+            first shift.
+        ready: Whether the session can accept another token or end of input.
+    """
+
+    table: Table[T]
+    var: str
+    stack: list[int]
+    symbols: list[T | Token]
+    last_token: Token | None
+    ready: bool
+
+    def __init__(self, parser: Parser[T], var: str) -> None:
         try:
-            state = self.entry_state[var]
+            state = parser.entry_state[var]
         except KeyError:
             raise ParsingError(
                 f"Unknown start rule {var!r}",
@@ -1580,37 +1629,47 @@ class Parser[T]:
                 expected=[],
             ) from None
 
-        return ParseSession(self.table, var, [state], [])
-
-
-@dataclass(eq=False)
-class ParseSession[T]:
-    """A single parse started by Parser.start().
-
-    Call offer() for each token, then finish() to obtain the root value.
-    Finishing or encountering an error closes the session.
-    """
-
-    table: Table[T]
-    var: str
-    stack: list[int]
-    symbols: list[T | Token]
-    last_token: Token | None = None
-    ready: bool = True
+        self.table = parser.table
+        self.var = var
+        self.stack = [state]
+        self.symbols = []
+        self.last_token = None
+        self.ready = True
 
     def offer(self, token: Token) -> None:
-        """Shift one token after any necessary reductions, or raise ParsingError."""
+        """Consume one token and pause immediately after shifting it.
+
+        The parser keeps ``token`` as its lookahead through any reductions
+        needed before the shift.
+
+        Args:
+            token: The next input token.  Call ``finish`` at end of input.
+
+        Raises:
+            ParsingError: If the parser cannot shift ``token`` after reductions.
+            RuntimeError: If the session is closed or already processing input.
+        """
         action = self.advance(type(token))
         if not isinstance(action, Shift):
-            name = symbol_sort_key(type(token))[1]
-            raise self.error(f"Unexpected token: {name}", token)
+            raise self.error(f"Unexpected token: {type(token).__name__}", token)
         self.stack.append(action.next)
         self.symbols.append(token)
         self.last_token = token
         self.ready = True
 
     def finish(self) -> T | Token:
-        """Signal end of input and return the root value or raise ParsingError."""
+        """Signal end of input and perform the remaining reductions.
+
+        Returns:
+            The root value produced by the start rule, which may be a token
+            passed through unchanged.
+
+        Raises:
+            ParsingError: If the input is incomplete or the parser accepts a
+                different start rule.  An unexpected end uses the last token's
+                position, or line 1, column 0 for an empty input.
+            RuntimeError: If the session is closed or already processing input.
+        """
         action = self.advance(EOS)
         if not isinstance(action, Accept):
             raise self.error("Unexpected end of input", None)
@@ -1619,10 +1678,21 @@ class ParseSession[T]:
         return self.symbols[-1]
 
     def advance(self, terminal: type[Token]) -> Shift | Accept | None:
-        """Follow reductions and gotos using the same lookahead throughout."""
+        """Apply reductions and gotos with ``terminal`` as the lookahead.
+
+        This is the reduction step used by ``offer`` and ``finish``.  It clears
+        ``ready`` before running semantic actions and updating the stacks.
+        Only ``offer`` restores ``ready`` after shifting a token.
+
+        Returns:
+            The pending ``Shift`` or ``Accept`` action, or ``None`` if the table
+            has no action for the current state and symbol.
+
+        Raises:
+            RuntimeError: If the session is closed or already processing input.
+        """
         if not self.ready:
             raise RuntimeError("This parse session is no longer accepting input")
-        # Only a successful shift makes the session ready for another token.
         self.ready = False
         key: Symbol = terminal
         while True:
@@ -1649,6 +1719,7 @@ class ParseSession[T]:
                     return action
 
     def error(self, message: str, token: Token | None) -> ParsingError:
+        """Build a ``ParsingError`` for the offending token or end of input (``None``)."""
         position = token if token is not None else self.last_token
         return ParsingError(
             message,
