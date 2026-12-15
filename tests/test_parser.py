@@ -195,12 +195,9 @@ def test_session_errors_match_parse_and_close_the_session(tokens: list[Token]) -
 
 
 def test_session_cannot_replay_a_failed_semantic_action() -> None:
-    class Broken:
-        def __init__(self) -> None:
-            raise ValueError("invalid value")
-
-    session = Parser({"root": [([], Broken, [])]}, cache_dir=None).start("root")
-    with pytest.raises(ValueError, match="invalid value"):
+    # The empty production cannot supply the token required by Num.
+    session = Parser({"root": [([], Num, [])]}, cache_dir=None).start("root")
+    with pytest.raises(TypeError):
         session.finish()
     with pytest.raises(RuntimeError):
         session.finish()
