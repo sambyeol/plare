@@ -31,7 +31,7 @@ dev = [
     "isort>=6"
 ]
 test = [
-    "pytest>=7",
+    "pytest>=9",
     "pytest-timeout>=2"
 ]
 type = [
