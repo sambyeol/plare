@@ -1535,7 +1535,7 @@ class Parser[T]:
                     key = None
 
                 case Reduce(left, n, maker):
-                    # advance() reduces in place and sets key to left (L1725-1731).
+                    # advance() reduces in place and sets key to left (L1725-1737).
                     if n > 0:
                         # Pop stack
                         stack = stack[:-n]
@@ -1555,7 +1555,7 @@ class Parser[T]:
                     key = left
 
                 case Goto(next=n):
-                    # advance() reuses the same lookahead after goto (L1733-1735).
+                    # advance() reuses the same lookahead after goto (L1739-1741).
                     state = n
                     stack.append(state)
                     key = None
@@ -1572,11 +1572,11 @@ class Parser[T]:
                     return symbols[-1]
 
                 case _:
-                    # advance() treats a None action as a missing entry (L1737-1738).
+                    # advance() treats a None action as a missing entry (L1743-1744).
                     error_message = f"No action for state {state} and symbol {key}"
                     break
 
-        # ParseSession.error (L1742-1749) selects the position and expected tokens.
+        # ParseSession.error (L1748-1755) selects the position and expected tokens.
         position = token if token is not None else last_token
         raise ParsingError(
             error_message,
@@ -1724,10 +1724,16 @@ class ParseSession[T]:
             match action:
                 case Reduce(left, n, maker):
                     if n > 0:
+                        # Pop stack
                         del self.stack[-n:]
+
+                        # Pop symbols and make the new symbol in one step
                         self.symbols[-n:] = [maker(*self.symbols[-n:])]
                     else:
+                        # Make new symbol for an empty production
                         self.symbols.append(maker())
+
+                    # Prepare next lookup using the reduced non-terminal
                     key = left
 
                 case Goto(next=n):
