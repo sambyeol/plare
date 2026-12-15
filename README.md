@@ -10,6 +10,7 @@ classes and dictionaries — no code generation, no external grammar files.
   modes mid-stream (e.g., to skip comments)
 - **LALR(1) parser** — efficient shift/reduce parser with automatic conflict
   detection
+- **Token-by-token parsing** — use a `ParseSession` to pause between tokens and check which token classes can shift immediately
 - **Persistent parse-table cache** — automatically skip repeated LALR table construction
 - **Operator precedence** — resolve shift/reduce conflicts by setting
   `precedence` and `associative` class variables on token classes
@@ -61,6 +62,22 @@ result = parser.parse("exp", lexer.lex("start", "1 + 2"))
 assert isinstance(result, Exp)
 print(result.value)  # 3
 ```
+
+## Parsing one token at a time
+
+When the lexer needs to consult the parser before choosing the next token, start a session with the same parser and grammar as above. Call `offer()` for each token and `finish()` once at the end of the input.
+
+```python
+session = parser.start("exp")
+assert session.can_shift(NUM)
+for token in lexer.lex("start", "1 + 2"):
+    session.offer(token)
+result = session.finish()
+assert isinstance(result, Exp)
+print(result.value)  # 3
+```
+
+`can_shift()` checks for an immediate shift without changing the session or running semantic actions. If the parser needs to reduce first, `can_shift()` returns `False` even when `offer()` would accept the token.
 
 ## Examples
 
