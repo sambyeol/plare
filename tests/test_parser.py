@@ -175,9 +175,13 @@ def test_session_rejects_unknown_start_rule_immediately() -> None:
 @pytest.mark.parametrize(
     "tokens",
     [
+        # Both APIs should report token=None, position=(1, 0), expected=[NUM, PLUS].
         [],
+        # token=None, position=(3, 5), expected=[NUM]
         [PLUS("+", lineno=3, offset=5)],
+        # token=PLUS at (2, 3), expected=[EOS]
         [NUM("1", lineno=1, offset=0), PLUS("+", lineno=2, offset=3)],
+        # token=EOS at (1, 1), expected=[EOS]
         [NUM("1", lineno=1, offset=0), EOS("", lineno=1, offset=1)],
     ],
     ids=["empty", "incomplete", "unexpected-token", "explicit-eos"],
