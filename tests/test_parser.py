@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import pytest
 
 from plare.exception import ParsingError
+from plare.lexer import Lexer
 from plare.parser import EOS, Parser, ParseSession
 from plare.token import Token
 
@@ -260,3 +262,88 @@ def test_session_cannot_replay_a_failed_semantic_action() -> None:
         session.can_shift(EOS)
     with pytest.raises(ParsingError, match="no longer accepting input"):
         session.finish()
+
+
+class IMPORT(Token):
+    pass
+
+
+class RETURN(Token):
+    pass
+
+
+class LBRACE(Token):
+    pass
+
+
+class RBRACE(Token):
+    pass
+
+
+class MODULE_PATH(Token):
+    pass
+
+
+class IDENT(Token):
+    pass
+
+
+class DOT(Token):
+    pass
+
+
+def select_name_mode(
+    session: ParseSession[Token], matched: str, state: None, lineno: int, offset: int
+) -> str:
+    if session.can_shift(MODULE_PATH):
+        return "module_path"
+    return "field"
+
+
+def test_can_shift_distinguishes_import_paths_from_field_access() -> None:
+    """The same dotted names follow braces and commas in both statements."""
+    parser = Parser[Token](
+        {
+            "body": [(["statement"], None, [0]), (["body", "statement"], None, [1])],
+            "statement": [
+                ([IMPORT, LBRACE, "paths", RBRACE], None, [0]),
+                ([RETURN, LBRACE, "fields", RBRACE], None, [0]),
+            ],
+            "paths": [
+                ([MODULE_PATH], None, [0]),
+                (["paths", COMMA, MODULE_PATH], None, [2]),
+            ],
+            "fields": [
+                (["field"], None, [0]),
+                (["fields", COMMA, "field"], None, [2]),
+            ],
+            "field": [([IDENT, DOT, IDENT], None, [0])],
+        },
+        cache_dir=None,
+    )
+    session = parser.start("body")
+    lexer = Lexer[None](
+        {
+            "start": [
+                (r"\s+", "start"),
+                (r"import\b", IMPORT),
+                (r"return\b", RETURN),
+                (r"\{", LBRACE),
+                (r"\}", RBRACE),
+                (r",", COMMA),
+                # Choose a mode before consuming the first letter of a name.
+                (r"(?=[a-z])", partial(select_name_mode, session)),
+            ],
+            "module_path": [(r"[a-z]+(?:\.[a-z]+)*", MODULE_PATH), (r"", "start")],
+            "field": [(r"[a-z]+", IDENT), (r"\.", DOT), (r"", "start")],
+        }
+    )
+    source = "import { pkg.item, pkg.util }\nreturn { pkg.item, pkg.util }"
+    path_shifts: list[bool] = []
+    for token in lexer.lex("start", source):
+        session.offer(token)
+        if isinstance(token, (LBRACE, COMMA)):
+            path_shifts.append(session.can_shift(MODULE_PATH))
+
+    assert path_shifts == [True, True, False, False]
+    assert isinstance(session.finish(), RETURN)
