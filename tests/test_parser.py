@@ -137,6 +137,21 @@ def test_parse_stops_consuming_input_at_the_unexpected_token() -> None:
     assert next(tokens) is remaining
 
 
+def test_session_can_shift_checks_only_the_immediate_action() -> None:
+    session = make_list_parser().start("list")
+    assert session.can_shift(LBRACKET)
+    assert not session.can_shift(NUM)
+
+    session.offer(LBRACKET("[", lineno=1, offset=0))
+    # The closing bracket needs an empty reduction before it can shift.
+    assert not session.can_shift(RBRACKET)
+    assert session.can_shift(NUM)
+    assert not session.can_shift(RBRACKET)
+
+    session.offer(RBRACKET("]", lineno=1, offset=1))
+    assert isinstance(session.finish(), EmptyIntList)
+
+
 def test_session_returns_the_root_value_and_closes() -> None:
     parser = make_positive_integer_parser()
     plus = PLUS("+", lineno=1, offset=0)
@@ -148,6 +163,8 @@ def test_session_returns_the_root_value_and_closes() -> None:
 
     assert isinstance(result, Num)
     assert result.value == 7
+    with pytest.raises(ParsingError, match="no longer accepting input"):
+        session.can_shift(NUM)
     with pytest.raises(ParsingError, match="no longer accepting input") as error:
         session.offer(number)
     assert error.value.token is None
@@ -236,7 +253,10 @@ def test_session_rejects_an_unexpected_token_and_closes(token: Token) -> None:
 def test_session_cannot_replay_a_failed_semantic_action() -> None:
     # The empty production cannot supply the token required by Num.
     session = Parser({"root": [([], Num, [])]}, cache_dir=None).start("root")
+    assert not session.can_shift(EOS)
     with pytest.raises(TypeError):
         session.finish()
+    with pytest.raises(ParsingError, match="no longer accepting input"):
+        session.can_shift(EOS)
     with pytest.raises(ParsingError, match="no longer accepting input"):
         session.finish()

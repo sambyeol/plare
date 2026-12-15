@@ -1499,6 +1499,8 @@ class ParseSession[T]:
     non-terminal ``var``.  Sessions share the parser's table and keep independent
     stacks, so calls to different sessions can be interleaved.
 
+    Before reading the next token, a lexer can use ``can_shift`` to check
+    whether the current state can shift a particular token class immediately.
     Call ``offer`` for each token in source order, then call ``finish`` once at
     end of input.  The session closes when ``finish`` returns or when either
     method raises an exception, including one raised by a semantic action.
@@ -1545,6 +1547,36 @@ class ParseSession[T]:
         self.symbols = []
         self.last_token = None
         self.ready = True
+
+    def can_shift(self, terminal: type[Token]) -> bool:
+        """Check whether the current LR state can shift ``terminal`` immediately.
+
+        This lookup leaves the session unchanged and runs no semantic actions.
+
+        Args:
+            terminal: Token class to look up in the parse table.
+
+        Returns:
+            ``True`` only for a shift action.  If a reduction is needed first,
+            this returns ``False`` even when ``offer`` would accept the token.
+
+        Raises:
+            ParsingError: If the session is closed or already processing input.
+        """
+        if not self.ready:
+            raise ParsingError(
+                "This parse session is no longer accepting input",
+                token=None,
+                lineno=0,
+                offset=0,
+                expected=[],
+            )
+
+        try:
+            action = self.table[self.stack[-1], terminal]
+        except KeyError:
+            return False
+        return isinstance(action, Shift)
 
     def offer(self, token: Token) -> None:
         """Consume one token and pause immediately after shifting it.
