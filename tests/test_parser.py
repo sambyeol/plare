@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from functools import partial
 from typing import Any
 
 import pytest
 
 from plare.exception import ParsingError
-from plare.lexer import Lexer
 from plare.parser import EOS, Parser, ParseSession
 from plare.token import Token
 
@@ -292,16 +290,8 @@ class DOT(Token):
     pass
 
 
-def select_name_mode(
-    session: ParseSession[Token], matched: str, state: None, lineno: int, offset: int
-) -> str:
-    if session.can_shift(MODULE_PATH):
-        return "module_path"
-    return "field"
-
-
 def test_can_shift_distinguishes_import_paths_from_field_access() -> None:
-    """The same dotted names follow braces and commas in both statements."""
+    """Only an import list allows a module path after a brace or comma."""
     parser = Parser[Token](
         {
             "body": [(["statement"], None, [0]), (["body", "statement"], None, [1])],
@@ -322,28 +312,29 @@ def test_can_shift_distinguishes_import_paths_from_field_access() -> None:
         cache_dir=None,
     )
     session = parser.start("body")
-    lexer = Lexer[None](
-        {
-            "start": [
-                (r"\s+", "start"),
-                (r"import\b", IMPORT),
-                (r"return\b", RETURN),
-                (r"\{", LBRACE),
-                (r"\}", RBRACE),
-                (r",", COMMA),
-                # Choose a mode before consuming the first letter of a name.
-                (r"(?=[a-z])", partial(select_name_mode, session)),
-            ],
-            "module_path": [(r"[a-z]+(?:\.[a-z]+)*", MODULE_PATH), (r"", "start")],
-            "field": [(r"[a-z]+", IDENT), (r"\.", DOT), (r"", "start")],
-        }
-    )
-    source = "import { pkg.item, pkg.util }\nreturn { pkg.item, pkg.util }"
-    path_shifts: list[bool] = []
-    for token in lexer.lex("start", source):
-        session.offer(token)
-        if isinstance(token, (LBRACE, COMMA)):
-            path_shifts.append(session.can_shift(MODULE_PATH))
 
-    assert path_shifts == [True, True, False, False]
+    # import { pkg.item, pkg.util }
+    session.offer(IMPORT("import", lineno=1, offset=0))
+    session.offer(LBRACE("{", lineno=1, offset=7))
+    assert session.can_shift(MODULE_PATH)
+    session.offer(MODULE_PATH("pkg.item", lineno=1, offset=9))
+    session.offer(COMMA(",", lineno=1, offset=17))
+    assert session.can_shift(MODULE_PATH)
+    session.offer(MODULE_PATH("pkg.util", lineno=1, offset=19))
+    session.offer(RBRACE("}", lineno=1, offset=28))
+
+    # return { pkg.item, pkg.util }
+    session.offer(RETURN("return", lineno=2, offset=0))
+    session.offer(LBRACE("{", lineno=2, offset=7))
+    assert not session.can_shift(MODULE_PATH)
+    session.offer(IDENT("pkg", lineno=2, offset=9))
+    session.offer(DOT(".", lineno=2, offset=12))
+    session.offer(IDENT("item", lineno=2, offset=13))
+    session.offer(COMMA(",", lineno=2, offset=17))
+    assert not session.can_shift(MODULE_PATH)
+    session.offer(IDENT("pkg", lineno=2, offset=19))
+    session.offer(DOT(".", lineno=2, offset=22))
+    session.offer(IDENT("util", lineno=2, offset=23))
+    session.offer(RBRACE("}", lineno=2, offset=28))
+
     assert isinstance(session.finish(), RETURN)
