@@ -124,7 +124,20 @@ def test_parse_empty_intlist():
     assert len(tree.items) == 0
 
 
-def test_session_builds_the_same_tree_as_parse_and_closes() -> None:
+def test_parse_stops_consuming_input_at_the_unexpected_token() -> None:
+    parser = make_positive_integer_parser()
+    unexpected = PLUS("+", lineno=1, offset=1)
+    remaining = NUM("2", lineno=1, offset=2)
+    tokens = iter([NUM("1", lineno=1, offset=0), unexpected, remaining])
+
+    with pytest.raises(ParsingError, match="Unexpected token: PLUS") as error:
+        parser.parse("pgm", tokens)
+
+    assert error.value.token is unexpected
+    assert next(tokens) is remaining
+
+
+def test_session_returns_the_root_value_and_closes() -> None:
     parser = make_positive_integer_parser()
     plus = PLUS("+", lineno=1, offset=0)
     number = NUM("7", lineno=1, offset=1)
@@ -133,9 +146,8 @@ def test_session_builds_the_same_tree_as_parse_and_closes() -> None:
     session.offer(number)
     result = session.finish()
 
-    expected = parser.parse("pgm", [plus, number])
-    assert isinstance(result, Num) and isinstance(expected, Num)
-    assert result.value == expected.value == 7
+    assert isinstance(result, Num)
+    assert result.value == 7
     with pytest.raises(RuntimeError):
         session.offer(number)
     with pytest.raises(RuntimeError):
@@ -173,37 +185,49 @@ def test_session_rejects_unknown_start_rule_immediately() -> None:
 
 
 @pytest.mark.parametrize(
-    "tokens",
+    ("tokens", "position", "expected"),
     [
-        # Both APIs should report token=None, position=(1, 0), expected=[NUM, PLUS].
-        [],
-        # token=None, position=(3, 5), expected=[NUM]
-        [PLUS("+", lineno=3, offset=5)],
-        # token=PLUS at (2, 3), expected=[EOS]
-        [NUM("1", lineno=1, offset=0), PLUS("+", lineno=2, offset=3)],
-        # token=EOS at (1, 1), expected=[EOS]
-        [NUM("1", lineno=1, offset=0), EOS("", lineno=1, offset=1)],
+        ([], (1, 0), {NUM, PLUS}),
+        ([PLUS("+", lineno=3, offset=5)], (3, 5), {NUM}),
     ],
-    ids=["empty", "incomplete", "unexpected-token", "explicit-eos"],
+    ids=["empty", "incomplete"],
 )
-def test_session_errors_match_parse_and_close_the_session(tokens: list[Token]) -> None:
-    parser = make_positive_integer_parser()
-    with pytest.raises(ParsingError) as expected:
-        parser.parse("pgm", tokens)
+def test_session_rejects_incomplete_input_and_closes(
+    tokens: list[Token], position: tuple[int, int], expected: set[type[Token]]
+) -> None:
+    session = make_positive_integer_parser().start("pgm")
+    for token in tokens:
+        session.offer(token)
 
-    session = parser.start("pgm")
-    with pytest.raises(ParsingError) as actual:
-        for token in tokens:
-            session.offer(token)
+    with pytest.raises(ParsingError, match="Unexpected end of input") as error:
         session.finish()
 
-    assert str(actual.value) == str(expected.value)
-    assert actual.value.token is expected.value.token
-    assert actual.value.expected == expected.value.expected
-    with pytest.raises(RuntimeError):
-        session.finish()
+    assert error.value.token is None
+    assert (error.value.lineno, error.value.offset) == position
+    assert set(error.value.expected) == expected
     with pytest.raises(RuntimeError):
         session.offer(NUM("2", lineno=4, offset=0))
+
+
+@pytest.mark.parametrize(
+    "token",
+    [PLUS("+", lineno=2, offset=3), EOS("", lineno=1, offset=1)],
+    ids=["unexpected-token", "explicit-eos"],
+)
+def test_session_rejects_an_unexpected_token_and_closes(token: Token) -> None:
+    session = make_positive_integer_parser().start("pgm")
+    session.offer(NUM("1", lineno=1, offset=0))
+
+    with pytest.raises(
+        ParsingError, match=f"Unexpected token: {type(token).__name__}"
+    ) as error:
+        session.offer(token)
+
+    assert error.value.token is token
+    assert (error.value.lineno, error.value.offset) == (token.lineno, token.offset)
+    assert error.value.expected == [EOS]
+    with pytest.raises(RuntimeError):
+        session.finish()
 
 
 def test_session_cannot_replay_a_failed_semantic_action() -> None:

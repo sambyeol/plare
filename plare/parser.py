@@ -1450,17 +1450,10 @@ class Parser[T]:
         logger.info("Parser created")
 
     def parse(self, var: str, lexbuf: Iterable[Token]) -> T | Token:
-        """Parse ``lexbuf`` as the non-terminal ``var`` and return the root AST node.
+        """Parse ``lexbuf`` as the non-terminal ``var`` and return the root value.
 
-        Implements the standard LR parsing algorithm (Aho-Sethi-Ullman §4.6):
-        maintain a state stack and a symbol stack; on each step look up the
-        action for the current state and lookahead token class.
-
-        The ``key`` variable holds the current lookahead token class, using
-        ``EOS`` when the token stream is exhausted.
-        After a ``Reduce`` the driver does *not* consume a new token; instead it
-        sets ``key = left`` (the reduced non-terminal) and re-enters the action
-        lookup, which will find a ``Goto`` action to push the new state.
+        Each call starts a new ``ParseSession``.  Tokens are read one at a time
+        until the iterable is exhausted or parsing fails.
 
         Args:
             var: The entry non-terminal to parse (must be a key in the grammar
@@ -1476,115 +1469,10 @@ class Parser[T]:
                 uses the last token's position, or line 1, column 0 for an empty
                 stream.
         """
-        # The same loop using ParseSession
-        # session = self.start(var)       # L1601
-        # for token in lexbuf:
-        #     session.offer(token)        # L1671-1677
-        # return session.finish()         # L1692-1697
-
-        # ParseSession.__init__ (L1640-1649) validates the start rule.
-        try:
-            state = self.entry_state[var]
-        except KeyError:
-            raise ParsingError(
-                f"Unknown start rule {var!r}",
-                token=None,
-                lineno=0,
-                offset=0,
-                expected=[],
-            ) from None
-
-        tokens = iter(lexbuf)
-        # ParseSession.__init__ (L1653-1655) keeps these stacks and the last token.
-        stack = [state]
-        symbols = list[T | Token]()
-
-        key: Symbol | None = None
-        token = next(tokens, None)
-        last_token: Token | None = None
-
-        while True:
-            if key is None:
-                # offer() uses type(token) (L1671) and finish() uses EOS (L1692).
-                key = type(token) if token is not None else EOS
-
-            # ParseSession.advance (L1716-1724) looks up each action.
-            try:
-                action = self.table[state, key]
-            except KeyError:
-                # advance() returns None (L1721-1722) for a missing action.
-                error_message = (
-                    "Unexpected end of input"
-                    if token is None
-                    else f"Unexpected token: {type(token).__name__}"
-                )
-                break
-            logger.debug("State: %d, Symbol: %s, Action: %s", state, key, action)
-            match action:
-                case Shift(next=n):
-                    # finish() rejects a shift at end of input (L1693-1694).
-                    if token is None:
-                        error_message = "Unexpected end of input"
-                        break
-                    # offer() shifts once (L1674-1677). The caller reads the next token.
-                    state = n
-                    stack.append(state)
-                    symbols.append(token)
-                    last_token = token
-                    token = next(tokens, None)
-                    key = None
-
-                case Reduce(left, n, maker):
-                    # advance() reduces in place and sets key to left (L1725-1737).
-                    if n > 0:
-                        # Pop stack
-                        stack = stack[:-n]
-
-                        # Pop symbols
-                        poped_symbols = symbols[-n:]
-                        symbols = symbols[:-n]
-
-                        # Make new symbol
-                        symbols.append(maker(*poped_symbols))
-
-                    else:
-                        symbols.append(maker())
-
-                    # Prepare next
-                    state = stack[-1]
-                    key = left
-
-                case Goto(next=n):
-                    # advance() reuses the same lookahead after goto (L1739-1741).
-                    state = n
-                    stack.append(state)
-                    key = None
-
-                case Accept(symbol):
-                    # finish() checks the start rule and returns the root (L1695-1697).
-                    if symbol != var:
-                        error_message = f"Unexpected symbol parsed: {symbol}"
-                        break
-                    # offer() rejects Accept on an explicit EOS token (L1672-1673).
-                    if token is not None:
-                        error_message = f"Unexpected token: {type(token).__name__}"
-                        break
-                    return symbols[-1]
-
-                case _:
-                    # advance() treats a None action as a missing entry (L1743-1744).
-                    error_message = f"No action for state {state} and symbol {key}"
-                    break
-
-        # ParseSession.error (L1748-1755) selects the position and expected tokens.
-        position = token if token is not None else last_token
-        raise ParsingError(
-            error_message,
-            token=token,
-            lineno=position.lineno if position is not None else 1,
-            offset=position.offset if position is not None else 0,
-            expected=self.table.expected_tokens(state),
-        ) from None
+        session = self.start(var)
+        for token in lexbuf:
+            session.offer(token)
+        return session.finish()
 
     def start(self, var: str) -> ParseSession[T]:
         """Start parsing ``var`` one token at a time.
@@ -1603,6 +1491,9 @@ class Parser[T]:
 
 class ParseSession[T]:
     """LR parsing state for a single input.
+
+    The session implements the standard LR parsing algorithm (Aho-Sethi-Ullman
+    §4.6) using a state stack, a symbol stack and one token of lookahead.
 
     ``parser.start(var)`` creates a ``ParseSession(parser, var)`` for the entry
     non-terminal ``var``.  Sessions share the parser's table and keep independent
@@ -1698,6 +1589,11 @@ class ParseSession[T]:
 
     def advance(self, terminal: type[Token]) -> Shift | Accept | None:
         """Apply reductions and gotos with ``terminal`` as the lookahead.
+
+        The lookup ``key`` starts as the token class or ``EOS`` at end of input.
+        A ``Reduce`` sets ``key`` to the reduced non-terminal to find its ``Goto``.
+        The ``Goto`` pushes the next state and restores the original lookahead
+        without consuming another token.
 
         This is the reduction step used by ``offer`` and ``finish``.  It clears
         ``ready`` before running semantic actions and updating the stacks.
