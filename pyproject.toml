@@ -35,7 +35,7 @@ test = [
     "pytest-timeout>=2"
 ]
 type = [
-    "pyright>=1.1"
+    "pyright>=1"
 ]
 
 [project.urls]
