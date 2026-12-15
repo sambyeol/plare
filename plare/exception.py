@@ -42,10 +42,13 @@ class ParserError(PlareException):
 
 
 class ParsingError(PlareException):
-    """Raised by ``Parser.parse`` when the token stream does not match the grammar.
+    """Raised for an unknown start rule, invalid input or invalid session state.
+
+    An unknown start rule or a call on a closed or busy session has no input
+    position.  These errors use line 0, column 0 and an empty ``expected`` list.
 
     Attributes:
-        token: The offending token, or ``None`` when end-of-input is unexpected.
+        token: The offending token, or ``None`` if no token caused the error.
         lineno: 1-based line number of the failure position.
         offset: 0-based column offset of the failure position.
         expected: Terminal token classes that would have been valid at this point.

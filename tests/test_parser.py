@@ -148,9 +148,12 @@ def test_session_returns_the_root_value_and_closes() -> None:
 
     assert isinstance(result, Num)
     assert result.value == 7
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ParsingError, match="no longer accepting input") as error:
         session.offer(number)
-    with pytest.raises(RuntimeError):
+    assert error.value.token is None
+    assert (error.value.lineno, error.value.offset) == (0, 0)
+    assert error.value.expected == []
+    with pytest.raises(ParsingError, match="no longer accepting input"):
         session.finish()
 
 
@@ -205,7 +208,7 @@ def test_session_rejects_incomplete_input_and_closes(
     assert error.value.token is None
     assert (error.value.lineno, error.value.offset) == position
     assert set(error.value.expected) == expected
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ParsingError, match="no longer accepting input"):
         session.offer(NUM("2", lineno=4, offset=0))
 
 
@@ -226,7 +229,7 @@ def test_session_rejects_an_unexpected_token_and_closes(token: Token) -> None:
     assert error.value.token is token
     assert (error.value.lineno, error.value.offset) == (token.lineno, token.offset)
     assert error.value.expected == [EOS]
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ParsingError, match="no longer accepting input"):
         session.finish()
 
 
@@ -235,5 +238,5 @@ def test_session_cannot_replay_a_failed_semantic_action() -> None:
     session = Parser({"root": [([], Num, [])]}, cache_dir=None).start("root")
     with pytest.raises(TypeError):
         session.finish()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ParsingError, match="no longer accepting input"):
         session.finish()

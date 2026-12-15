@@ -1556,8 +1556,8 @@ class ParseSession[T]:
             token: The next input token.  Call ``finish`` at end of input.
 
         Raises:
-            ParsingError: If the parser cannot shift ``token`` after reductions.
-            RuntimeError: If the session is closed or already processing input.
+            ParsingError: If the session is closed or already processing input,
+                or if the parser cannot shift ``token`` after reductions.
         """
         action = self.advance(type(token))
         if not isinstance(action, Shift):
@@ -1581,10 +1581,10 @@ class ParseSession[T]:
             passed through unchanged.
 
         Raises:
-            ParsingError: If the input is incomplete or the parser accepts a
-                different start rule.  An unexpected end uses the last token's
-                position, or line 1, column 0 for an empty input.
-            RuntimeError: If the session is closed or already processing input.
+            ParsingError: If the session is closed or already processing input,
+                the input is incomplete, or the parser accepts a different start
+                rule.  An unexpected end uses the last token's position, or
+                line 1, column 0 for an empty input.
         """
         action = self.advance(EOS)
         if not isinstance(action, Accept):
@@ -1619,10 +1619,16 @@ class ParseSession[T]:
             has no action for the current state and symbol.
 
         Raises:
-            RuntimeError: If the session is closed or already processing input.
+            ParsingError: If the session is closed or already processing input.
         """
         if not self.ready:
-            raise RuntimeError("This parse session is no longer accepting input")
+            raise ParsingError(
+                "This parse session is no longer accepting input",
+                token=None,
+                lineno=0,
+                offset=0,
+                expected=[],
+            )
         self.ready = False
         key: Symbol = terminal
         while True:
