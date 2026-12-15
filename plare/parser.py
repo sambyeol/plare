@@ -1561,7 +1561,13 @@ class ParseSession[T]:
         """
         action = self.advance(type(token))
         if not isinstance(action, Shift):
-            raise self.error(f"Unexpected token: {type(token).__name__}", token)
+            raise ParsingError(
+                f"Unexpected token: {type(token).__name__}",
+                token=token,
+                lineno=token.lineno,
+                offset=token.offset,
+                expected=self.table.expected_tokens(self.stack[-1]),
+            )
         self.stack.append(action.next)
         self.symbols.append(token)
         self.last_token = token
@@ -1582,10 +1588,19 @@ class ParseSession[T]:
         """
         action = self.advance(EOS)
         if not isinstance(action, Accept):
-            raise self.error("Unexpected end of input", None)
-        if action.symbol != self.var:
-            raise self.error(f"Unexpected symbol parsed: {action.symbol}", None)
-        return self.symbols[-1]
+            message = "Unexpected end of input"
+        elif action.symbol != self.var:
+            message = f"Unexpected symbol parsed: {action.symbol}"
+        else:
+            return self.symbols[-1]
+
+        raise ParsingError(
+            message,
+            token=None,
+            lineno=self.last_token.lineno if self.last_token is not None else 1,
+            offset=self.last_token.offset if self.last_token is not None else 0,
+            expected=self.table.expected_tokens(self.stack[-1]),
+        )
 
     def advance(self, terminal: type[Token]) -> Shift | Accept | None:
         """Apply reductions and gotos with ``terminal`` as the lookahead.
@@ -1638,14 +1653,3 @@ class ParseSession[T]:
 
                 case Shift() | Accept() | None:
                     return action
-
-    def error(self, message: str, token: Token | None) -> ParsingError:
-        """Build a ``ParsingError`` for the offending token or end of input (``None``)."""
-        position = token if token is not None else self.last_token
-        return ParsingError(
-            message,
-            token=token,
-            lineno=position.lineno if position is not None else 1,
-            offset=position.offset if position is not None else 0,
-            expected=self.table.expected_tokens(self.stack[-1]),
-        )
