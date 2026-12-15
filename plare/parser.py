@@ -1476,6 +1476,13 @@ class Parser[T]:
                 uses the last token's position, or line 1, column 0 for an empty
                 stream.
         """
+        # The same loop using ParseSession
+        # session = self.start(var)       # L1601
+        # for token in lexbuf:
+        #     session.offer(token)        # L1671-1677
+        # return session.finish()         # L1692-1697
+
+        # ParseSession.__init__ (L1640-1649) validates the start rule.
         try:
             state = self.entry_state[var]
         except KeyError:
@@ -1488,6 +1495,7 @@ class Parser[T]:
             ) from None
 
         tokens = iter(lexbuf)
+        # ParseSession.__init__ (L1653-1655) keeps these stacks and the last token.
         stack = [state]
         symbols = list[T | Token]()
 
@@ -1497,11 +1505,14 @@ class Parser[T]:
 
         while True:
             if key is None:
+                # offer() uses type(token) (L1671) and finish() uses EOS (L1692).
                 key = type(token) if token is not None else EOS
 
+            # ParseSession.advance (L1716-1724) looks up each action.
             try:
                 action = self.table[state, key]
             except KeyError:
+                # advance() returns None (L1721-1722) for a missing action.
                 error_message = (
                     "Unexpected end of input"
                     if token is None
@@ -1511,9 +1522,11 @@ class Parser[T]:
             logger.debug("State: %d, Symbol: %s, Action: %s", state, key, action)
             match action:
                 case Shift(next=n):
+                    # finish() rejects a shift at end of input (L1693-1694).
                     if token is None:
                         error_message = "Unexpected end of input"
                         break
+                    # offer() shifts once (L1674-1677). The caller reads the next token.
                     state = n
                     stack.append(state)
                     symbols.append(token)
@@ -1522,6 +1535,7 @@ class Parser[T]:
                     key = None
 
                 case Reduce(left, n, maker):
+                    # advance() reduces in place and sets key to left (L1725-1731).
                     if n > 0:
                         # Pop stack
                         stack = stack[:-n]
@@ -1541,23 +1555,28 @@ class Parser[T]:
                     key = left
 
                 case Goto(next=n):
+                    # advance() reuses the same lookahead after goto (L1733-1735).
                     state = n
                     stack.append(state)
                     key = None
 
                 case Accept(symbol):
+                    # finish() checks the start rule and returns the root (L1695-1697).
                     if symbol != var:
                         error_message = f"Unexpected symbol parsed: {symbol}"
                         break
+                    # offer() rejects Accept on an explicit EOS token (L1672-1673).
                     if token is not None:
                         error_message = f"Unexpected token: {type(token).__name__}"
                         break
                     return symbols[-1]
 
                 case _:
+                    # advance() treats a None action as a missing entry (L1737-1738).
                     error_message = f"No action for state {state} and symbol {key}"
                     break
 
+        # ParseSession.error (L1742-1749) selects the position and expected tokens.
         position = token if token is not None else last_token
         raise ParsingError(
             error_message,
@@ -1582,11 +1601,6 @@ class Parser[T]:
         return ParseSession(self, var)
 
 
-# Line numbers below refer to Parser.parse in af8333a.
-#     session = self.start(var)     # L1479-1488, L1491-1492, L1496
-#     for token in lexbuf:          # L1490, L1495, L1521
-#         session.offer(token)      # L1500 (token), L1513-1522
-#     return session.finish()       # L1500 (EOS), L1548-1555
 class ParseSession[T]:
     """LR parsing state for a single input.
 
@@ -1623,7 +1637,6 @@ class ParseSession[T]:
     ready: bool
 
     def __init__(self, parser: Parser[T], var: str) -> None:
-        # L1479-1488. Resolve the start rule before reading any input.
         try:
             state = parser.entry_state[var]
         except KeyError:
@@ -1637,7 +1650,6 @@ class ParseSession[T]:
 
         self.table = parser.table
         self.var = var
-        # L1491-1492, L1496. Keep the stacks and last token between calls.
         self.stack = [state]
         self.symbols = []
         self.last_token = None
@@ -1656,11 +1668,9 @@ class ParseSession[T]:
             ParsingError: If the parser cannot shift ``token`` after reductions.
             RuntimeError: If the session is closed or already processing input.
         """
-        # L1500, L1552-1554. An explicit EOS token cannot end the input.
         action = self.advance(type(token))
         if not isinstance(action, Shift):
             raise self.error(f"Unexpected token: {type(token).__name__}", token)
-        # L1517-1522. Shift once and let the caller fetch the next token.
         self.stack.append(action.next)
         self.symbols.append(token)
         self.last_token = token
@@ -1679,11 +1689,9 @@ class ParseSession[T]:
                 position, or line 1, column 0 for an empty input.
             RuntimeError: If the session is closed or already processing input.
         """
-        # L1500, L1513-1516. End of input supplies EOS and cannot shift.
         action = self.advance(EOS)
         if not isinstance(action, Accept):
             raise self.error("Unexpected end of input", None)
-        # L1548-1555. Accept only the requested start rule.
         if action.symbol != self.var:
             raise self.error(f"Unexpected symbol parsed: {action.symbol}", None)
         return self.symbols[-1]
@@ -1702,23 +1710,19 @@ class ParseSession[T]:
         Raises:
             RuntimeError: If the session is closed or already processing input.
         """
-        # Only the session needs to guard against re-entry and reuse.
         if not self.ready:
             raise RuntimeError("This parse session is no longer accepting input")
         self.ready = False
-        # L1498-1512. Both offer and finish use this action lookup loop.
         key: Symbol = terminal
         while True:
             state = self.stack[-1]
             try:
                 action = self.table[state, key]
             except KeyError:
-                # L1504-1510. The caller chooses the token or end-of-input error.
                 return None
             logger.debug("State: %d, Symbol: %s, Action: %s", state, key, action)
             match action:
                 case Reduce(left, n, maker):
-                    # L1524-1541. Reduce in place and look up the LHS next.
                     if n > 0:
                         del self.stack[-n:]
                         self.symbols[-n:] = [maker(*self.symbols[-n:])]
@@ -1727,18 +1731,14 @@ class ParseSession[T]:
                     key = left
 
                 case Goto(next=n):
-                    # L1543-1546, L1499-1500. Reuse the same lookahead after goto.
                     self.stack.append(n)
                     key = terminal
 
                 case Shift() | Accept() | None:
-                    # L1513, L1548. The caller checks for Shift or Accept.
-                    # L1557-1559. Here None follows the missing-action path.
                     return action
 
     def error(self, message: str, token: Token | None) -> ParsingError:
         """Build a ``ParsingError`` for the offending token or end of input (``None``)."""
-        # L1561-1568. Use the last shifted token's position at end of input.
         position = token if token is not None else self.last_token
         return ParsingError(
             message,
