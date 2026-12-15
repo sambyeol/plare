@@ -1565,3 +1565,94 @@ class Parser[T]:
             offset=position.offset if position is not None else 0,
             expected=self.table.expected_tokens(state),
         ) from None
+
+    def start(self, var: str) -> ParseSession[T]:
+        """Start an independent parse, raising ParsingError for an unknown rule."""
+        return ParseSession(self, var)
+
+
+class ParseSession[T]:
+    """A single parse started by Parser.start().
+
+    Call offer() for each token, then finish() to obtain the root value.
+    Finishing or encountering an error closes the session.
+    """
+
+    def __init__(self, parser: Parser[T], var: str) -> None:
+        try:
+            state = parser.entry_state[var]
+        except KeyError:
+            raise ParsingError(
+                f"Unknown start rule {var!r}",
+                token=None,
+                lineno=0,
+                offset=0,
+                expected=[],
+            ) from None
+
+        self._table = parser.table
+        self._var = var
+        self._stack = [state]
+        self._symbols: list[T | Token] = []
+        self._last_token: Token | None = None
+        self._ready = True
+
+    def offer(self, token: Token) -> None:
+        """Shift one token after any necessary reductions, or raise ParsingError."""
+        action = self._advance(type(token))
+        if not isinstance(action, Shift):
+            raise self._error(f"Unexpected token: {type(token).__name__}", token)
+        self._stack.append(action.next)
+        self._symbols.append(token)
+        self._last_token = token
+        self._ready = True
+
+    def finish(self) -> T | Token:
+        """Signal end of input and return the root value or raise ParsingError."""
+        action = self._advance(EOS)
+        if not isinstance(action, Accept):
+            raise self._error("Unexpected end of input", None)
+        if action.symbol != self._var:
+            raise self._error(f"Unexpected symbol parsed: {action.symbol}", None)
+        return self._symbols[-1]
+
+    def _advance(self, terminal: type[Token]) -> Shift | Accept | None:
+        """Follow reductions and gotos using the same lookahead throughout."""
+        if not self._ready:
+            raise RuntimeError("This parse session is no longer accepting input")
+        # Only a successful shift makes the session ready for another token.
+        self._ready = False
+        key: Symbol = terminal
+        while True:
+            state = self._stack[-1]
+            try:
+                action = self._table[state, key]
+            except KeyError:
+                return None
+            logger.debug("State: %d, Symbol: %s, Action: %s", state, key, action)
+            match action:
+                case Reduce(left, n, maker):
+                    if n > 0:
+                        value = maker(*self._symbols[-n:])
+                        del self._stack[-n:]
+                        self._symbols[-n:] = [value]
+                    else:
+                        self._symbols.append(maker())
+                    key = left
+
+                case Goto(next=n):
+                    self._stack.append(n)
+                    key = terminal
+
+                case _:
+                    return action
+
+    def _error(self, message: str, token: Token | None) -> ParsingError:
+        position = token if token is not None else self._last_token
+        return ParsingError(
+            message,
+            token=token,
+            lineno=position.lineno if position is not None else 1,
+            offset=position.offset if position is not None else 0,
+            expected=self._table.expected_tokens(self._stack[-1]),
+        )

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from plare.parser import Parser
+import pytest
+
+from plare.exception import ParsingError
+from plare.parser import EOS, Parser
 from plare.token import Token
 
 
@@ -119,3 +122,85 @@ def test_parse_empty_intlist():
     )
     assert isinstance(tree, IntList)
     assert len(tree.items) == 0
+
+
+def test_session_builds_the_same_tree_as_parse_and_closes() -> None:
+    parser = make_positive_integer_parser()
+    plus = PLUS("+", lineno=1, offset=0)
+    number = NUM("7", lineno=1, offset=1)
+    session = parser.start("pgm")
+    session.offer(plus)
+    session.offer(number)
+    result = session.finish()
+
+    expected = parser.parse("pgm", [plus, number])
+    assert isinstance(result, Num) and isinstance(expected, Num)
+    assert result.value == expected.value == 7
+    with pytest.raises(RuntimeError):
+        session.offer(number)
+    with pytest.raises(RuntimeError):
+        session.finish()
+
+
+def test_sessions_keep_interleaved_inputs_independent() -> None:
+    parser = make_list_parser()
+    session = parser.start("list")
+    session.offer(LBRACKET("[", lineno=1, offset=0))
+
+    assert isinstance(parser.start("items").finish(), EmptyIntList)
+    assert isinstance(parser.parse("items", []), EmptyIntList)
+
+    # The closing bracket triggers an empty reduction before it shifts.
+    session.offer(RBRACKET("]", lineno=1, offset=1))
+    assert isinstance(session.finish(), EmptyIntList)
+
+
+def test_session_rejects_unknown_start_rule_immediately() -> None:
+    parser = make_positive_integer_parser()
+    with pytest.raises(ParsingError, match="Unknown start rule 'typo'") as error:
+        parser.start("typo")
+    assert error.value.token is None
+    assert (error.value.lineno, error.value.offset) == (0, 0)
+    assert error.value.expected == []
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        [],
+        [PLUS("+", lineno=3, offset=5)],
+        [NUM("1", lineno=1, offset=0), PLUS("+", lineno=2, offset=3)],
+        [NUM("1", lineno=1, offset=0), EOS("", lineno=1, offset=1)],
+    ],
+    ids=["empty", "incomplete", "unexpected-token", "explicit-eos"],
+)
+def test_session_errors_match_parse_and_close_the_session(tokens: list[Token]) -> None:
+    parser = make_positive_integer_parser()
+    with pytest.raises(ParsingError) as expected:
+        parser.parse("pgm", tokens)
+
+    session = parser.start("pgm")
+    with pytest.raises(ParsingError) as actual:
+        for token in tokens:
+            session.offer(token)
+        session.finish()
+
+    assert str(actual.value) == str(expected.value)
+    assert actual.value.token is expected.value.token
+    assert actual.value.expected == expected.value.expected
+    with pytest.raises(RuntimeError):
+        session.finish()
+    with pytest.raises(RuntimeError):
+        session.offer(NUM("2", lineno=4, offset=0))
+
+
+def test_session_cannot_replay_a_failed_semantic_action() -> None:
+    class Broken:
+        def __init__(self) -> None:
+            raise ValueError("invalid value")
+
+    session = Parser({"root": [([], Broken, [])]}, cache_dir=None).start("root")
+    with pytest.raises(ValueError, match="invalid value"):
+        session.finish()
+    with pytest.raises(RuntimeError):
+        session.finish()
