@@ -22,13 +22,13 @@ classifiers = [
 ]
 dynamic = ["version"]
 dependencies = [
-    "rich>=13"
+    "rich>=15"
 ]
 
 [project.optional-dependencies]
 dev = [
-    "black>=23",
-    "isort>=5"
+    "black>=25",
+    "isort>=6"
 ]
 test = [
     "pytest>=7",
