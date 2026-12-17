@@ -343,6 +343,7 @@ def test_buffer_tracks_mode_and_position_between_tokens() -> None:
     assert isinstance(word, WORD) and word.value == "abc"
     assert (word.lineno, word.offset) == (2, 2)
     assert (buf.mode, buf.lineno, buf.offset) == ("word", 2, 5)
+    assert buf.src == "42"
 
     buf.mode = "number"
     number = next(buf)
@@ -351,24 +352,39 @@ def test_buffer_tracks_mode_and_position_between_tokens() -> None:
     assert (buf.lineno, buf.offset) == (2, 7)
     with pytest.raises(StopIteration):
         next(buf)
+    assert buf.src == ""
     assert list(buf) == []
 
 
-def test_interleaved_buffers_create_user_state_lazily() -> None:
-    """Checks that each buffer creates an independent counter on first use."""
+def test_buffer_uses_the_supplied_line_and_column() -> None:
+    """Check that a source fragment can start partway through a line."""
+    buf = word_lexer.lex("start", "one\ntwo")
+    buf.lineno = 12
+    buf.offset = 4
+    first = next(buf)
+    assert (first.lineno, first.offset) == (12, 4)
+    assert (buf.lineno, buf.offset) == (12, 7)
+    second = next(buf)
+    assert (second.lineno, second.offset) == (13, 0)
+    assert (buf.lineno, buf.offset) == (13, 3)
+
+
+def test_interleaved_buffers_create_user_state_at_lex_time() -> None:
+    """Check that each buffer starts with its own replaceable user state."""
     factory = Mock(side_effect=Counter)
     lexer = Lexer[Counter](
         {"start": [(r".", count_word)], "skip": [(r".", "start")]}, factory
     )
     a = lexer.lex("start", "ab")
+    factory.assert_called_once_with()
     b = lexer.lex("start", "xy")
+    assert factory.call_count == 2
+    assert a.state is not b.state
     b.mode = "skip"
-    factory.assert_not_called()
     assert isinstance(next(a), WORD)
     assert a.state.count == 1
-    factory.assert_called_once_with()
     assert b.mode == "skip" and b.offset == 0
-    b.state.count = 10
+    b.state = Counter(10)
     assert next(b).offset == 1
     assert next(a).offset == 1
     assert a.state.count == 2 and b.state.count == 11
@@ -420,6 +436,7 @@ def test_empty_input_emits_all_final_tokens_once() -> None:
     buf = lexer.lex("start", "")
     first = next(buf)
     assert isinstance(first, WORD) and first.value == "a"
+    assert buf.src == ""
     second = next(buf)
     assert isinstance(second, WORD) and second.value == "b"
     with pytest.raises(StopIteration):
@@ -434,15 +451,15 @@ def test_unknown_initial_mode_is_rejected_immediately() -> None:
         word_lexer.lex("unknown", "")
 
 
-def test_invalid_mode_does_not_consume_input_or_change_mode() -> None:
-    """Checks that a rejected mode change leaves the buffer usable."""
+def test_invalid_mode_is_rejected_at_the_next_match() -> None:
+    """Check that the next match validates the mode before consuming input."""
     buf = word_lexer.lex("start", "abc def")
     next(buf)
+    buf.mode = "unknown"
     with pytest.raises(LexingError) as error:
-        buf.mode = "unknown"
+        next(buf)
     assert (error.value.lineno, error.value.offset) == (1, 3)
-    assert buf.mode == "start"
-    assert next(buf).offset == 4
+    assert buf.src == " def"
 
 
 def test_buffer_stays_exhausted_after_handler_failure() -> None:
