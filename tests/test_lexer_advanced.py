@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import NoneType
+from unittest.mock import Mock
 
 import pytest
 
@@ -229,42 +230,44 @@ class Counter:
     count: int = 0
 
 
-class TOK_US(Token):
-    pass
+def count_word(text: str, state: Counter, lineno: int, offset: int) -> WORD:
+    """Count a matched word in the buffer's user state.
+
+    Args:
+        text: Matched word.
+        state: Counter for this input.
+        lineno: Line where the match starts.
+        offset: Column where the match starts.
+
+    Returns:
+        The word at its original position.
+    """
+    state.count += 1
+    return WORD(text, lineno=lineno, offset=offset)
 
 
 def test_user_state_is_threaded() -> None:
-    """A callable handler receives and mutates the user state across all calls."""
-    counter = Counter()
-
-    def handler(matched: str, state: Counter, lineno: int, offset: int) -> TOK_US:
-        state.count += 1
-        return TOK_US(matched, lineno=lineno, offset=offset)
-
-    lexer: Lexer[Counter] = Lexer(
-        {"start": [(r"\w+", handler), (r" +", "start")]},
-        state_factory=lambda: counter,
+    """Checks that all matches in one input update the same counter."""
+    lexer = Lexer[Counter](
+        {"start": [(r"\w+", count_word), (r" +", "start")]},
+        state_factory=Counter,
     )
-    tokens = list(lexer.lex("start", "a b c"))
+    buf = lexer.lex("start", "a b c")
+    tokens = list(buf)
     assert len(tokens) == 3
-    assert counter.count == 3
+    assert buf.state.count == 3
 
 
 def test_user_state_factory_called_per_lex() -> None:
-    """state_factory is called once per lex() invocation, not per token."""
-    call_count = 0
-
-    def factory() -> None:
-        nonlocal call_count
-        call_count += 1
-
+    """Checks that the lexer creates user state once per input."""
+    factory = Mock(return_value=None)
     lexer: Lexer[None] = Lexer(
         {"start": [(r"\w+", WORD), (r" +", "start")]},
         state_factory=factory,
     )
     list(lexer.lex("start", "a b"))
     list(lexer.lex("start", "c d"))
-    assert call_count == 2
+    assert factory.call_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -324,6 +327,7 @@ def test_multiple_tokens_same_line() -> None:
 
 
 def test_buffer_tracks_mode_and_position_between_tokens() -> None:
+    """Checks that each step exposes the next match's mode and position."""
     lexer = Lexer[None](
         {
             "start": [(r"\s+", "word")],
@@ -351,39 +355,46 @@ def test_buffer_tracks_mode_and_position_between_tokens() -> None:
 
 
 def test_interleaved_buffers_create_user_state_lazily() -> None:
-    counters: list[Counter] = []
-
-    def factory() -> Counter:
-        counters.append(Counter())
-        return counters[-1]
-
-    def count(text: str, state: Counter, lineno: int, offset: int) -> WORD:
-        state.count += 1
-        return WORD(text, lineno=lineno, offset=offset)
-
+    """Checks that each buffer creates an independent counter on first use."""
+    factory = Mock(side_effect=Counter)
     lexer = Lexer[Counter](
-        {"start": [(r".", count)], "skip": [(r".", "start")]}, factory
+        {"start": [(r".", count_word)], "skip": [(r".", "start")]}, factory
     )
     a = lexer.lex("start", "ab")
     b = lexer.lex("start", "xy")
     b.mode = "skip"
-    assert not counters
+    factory.assert_not_called()
     assert isinstance(next(a), WORD)
     assert a.state.count == 1
-    assert len(counters) == 1
+    factory.assert_called_once_with()
     assert b.mode == "skip" and b.offset == 0
     b.state.count = 10
     assert next(b).offset == 1
     assert next(a).offset == 1
     assert a.state.count == 2 and b.state.count == 11
-    assert len(counters) == 2
+    assert factory.call_count == 2
+
+
+def split_letters(text: str, state: None, lineno: int, offset: int) -> list[Token]:
+    """Split a single match into one token per letter.
+
+    Args:
+        text: Matched letters.
+        state: Unused lexer state.
+        lineno: Line where the match starts.
+        offset: Column where the match starts.
+
+    Returns:
+        Letter tokens in source order.
+    """
+    return [WORD(c, lineno=lineno, offset=offset + i) for i, c in enumerate(text)]
 
 
 def test_mode_change_preserves_tokens_from_a_single_match() -> None:
-    def split(text: str, state: None, lineno: int, offset: int) -> list[Token]:
-        return [WORD(c, lineno=lineno, offset=offset + i) for i, c in enumerate(text)]
-
-    lexer = Lexer[None]({"letters": [(r"ab", split)], "number": [(r"\d+", NUM_A)]})
+    """Checks that a mode change preserves tokens already produced by a match."""
+    lexer = Lexer[None](
+        {"letters": [(r"ab", split_letters)], "number": [(r"\d+", NUM_A)]}
+    )
     buf = lexer.lex("letters", "ab3")
     assert next(buf).offset == 0
     assert buf.offset == 2
@@ -394,9 +405,8 @@ def test_mode_change_preserves_tokens_from_a_single_match() -> None:
 
 
 def test_empty_input_emits_all_final_tokens_once() -> None:
-    def end(text: str, state: None, lineno: int, offset: int) -> list[Token]:
-        return [WORD(value, lineno=lineno, offset=offset) for value in ("a", "b")]
-
+    """Checks that an empty input yields each token from its EOF rule once."""
+    end = Mock(return_value=[WORD(value, lineno=1, offset=0) for value in ("a", "b")])
     lexer = Lexer[None]({"start": [(r"$", end)]})
     buf = lexer.lex("start", "")
     first = next(buf)
@@ -410,11 +420,13 @@ def test_empty_input_emits_all_final_tokens_once() -> None:
 
 
 def test_unknown_initial_mode_is_rejected_immediately() -> None:
+    """Checks that lexing rejects an unknown initial mode before iteration."""
     with pytest.raises(LexingError, match="unknown"):
         word_lexer.lex("unknown", "")
 
 
 def test_invalid_mode_does_not_consume_input_or_change_mode() -> None:
+    """Checks that a rejected mode change leaves the buffer usable."""
     buf = word_lexer.lex("start", "abc def")
     next(buf)
     with pytest.raises(LexingError) as error:
@@ -425,9 +437,8 @@ def test_invalid_mode_does_not_consume_input_or_change_mode() -> None:
 
 
 def test_buffer_stays_exhausted_after_handler_failure() -> None:
-    def fail(text: str, state: None, lineno: int, offset: int) -> Token:
-        raise ValueError("invalid token")
-
+    """Checks that iteration ends after a handler raises an exception."""
+    fail = Mock(side_effect=ValueError("invalid token"))
     buf = Lexer[None]({"start": [(r"!", fail), (r"\w+", WORD)]}).lex("start", "!abc")
     with pytest.raises(ValueError, match="invalid token"):
         next(buf)
