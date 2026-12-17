@@ -143,9 +143,11 @@ class LexBuffer[T](Iterator[Token]):
         self.running = True
         try:
             while True:
+                # An EOF rule can leave tokens pending even after src becomes None.
                 token = next(self.pending, None)
                 if token is not None:
                     return token
+
                 src = self.src
                 if src is None:
                     break
@@ -161,7 +163,8 @@ class LexBuffer[T](Iterator[Token]):
                     if match is not None:
                         break
                 else:
-                    if not src:
+                    # Reaching EOF without a matching rule ends iteration normally.
+                    if len(src) == 0:
                         self.src = None
                         break
                     raise LexingError(
@@ -172,7 +175,13 @@ class LexBuffer[T](Iterator[Token]):
                 logger.debug(
                     "Pattern matched: %s (from %s), %s", regex, self.mode, repr(matched)
                 )
-                self.src = src[len(matched) :] if src else None
+                if len(src) > 0:
+                    # Keep "" after the last character so an EOF rule can match.
+                    self.src = src[len(matched) :]
+                else:
+                    # The EOF rule has matched once and must not run again.
+                    self.src = None
+
                 lineno, offset = self.lineno, self.offset
                 newlines = matched.count("\n")
                 if newlines:
