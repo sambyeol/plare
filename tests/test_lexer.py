@@ -93,24 +93,20 @@ class SPACE(Token):
     pass
 
 
-def split_whitespace(text: str, state: None, lineno: int, offset: int) -> list[Token]:
-    """Create one token for each whitespace character.
-
-    Args:
-        text: Matched whitespace.
-        state: Unused lexer state.
-        lineno: Line where the match starts.
-        offset: Column where the match starts.
-
-    Returns:
-        Whitespace tokens in source order.
-    """
-    return [SPACE(c, lineno=lineno, offset=offset + i) for i, c in enumerate(text)]
-
-
-def test_lex_multiple_tokens_for_single_match() -> None:
-    """Check that a single match can produce several tokens."""
-    lexer = Lexer[None]({"start": [(r"[ \t\n]+", split_whitespace)]})
+def test_lex_multiple_tokens_for_single_match():
+    lexer = Lexer(
+        {
+            "start": [
+                (
+                    r"[ \t\n]+",
+                    lambda matched, state, lineno, offset: [
+                        SPACE(c, lineno=lineno, offset=offset + i)
+                        for i, c in enumerate(matched)
+                    ],
+                ),
+            ]
+        }
+    )
     tokens = list(lexer.lex("start", " \t\n"))
     assert len(tokens) == 3
     assert isinstance(tokens[0], SPACE)
