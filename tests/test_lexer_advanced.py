@@ -404,6 +404,15 @@ def test_mode_change_preserves_tokens_from_a_single_match() -> None:
     assert isinstance(next(buf), NUM_A)
 
 
+def test_empty_token_list_continues_to_the_next_match() -> None:
+    """Check that a match with no tokens does not end iteration."""
+    lexer = Lexer[None]({"start": [(r"!", Mock(return_value=[])), (r"\w+", WORD)]})
+    buf = lexer.lex("start", "!abc")
+    token = next(buf)
+    assert isinstance(token, WORD) and token.value == "abc"
+    assert token.offset == 1
+
+
 def test_empty_input_emits_all_final_tokens_once() -> None:
     """Checks that an empty input yields each token from its EOF rule once."""
     end = Mock(return_value=[WORD(value, lineno=1, offset=0) for value in ("a", "b")])
@@ -442,5 +451,16 @@ def test_buffer_stays_exhausted_after_handler_failure() -> None:
     buf = Lexer[None]({"start": [(r"!", fail), (r"\w+", WORD)]}).lex("start", "!abc")
     with pytest.raises(ValueError, match="invalid token"):
         next(buf)
+    with pytest.raises(StopIteration):
+        next(buf)
+
+
+def test_handler_stop_iteration_is_not_end_of_input() -> None:
+    """Check that a handler cannot silently truncate the token stream."""
+    fail = Mock(side_effect=StopIteration("invalid token"))
+    buf = Lexer[None]({"start": [(r"!", fail), (r"\w+", WORD)]}).lex("start", "!abc")
+    with pytest.raises(RuntimeError) as error:
+        next(buf)
+    assert isinstance(error.value.__cause__, StopIteration)
     with pytest.raises(StopIteration):
         next(buf)

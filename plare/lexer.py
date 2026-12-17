@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from functools import cached_property
 from types import NoneType
 from typing import Callable
 
@@ -88,8 +87,11 @@ class LexBuffer[T](Iterator[Token]):
     matching more input.
 
     Attributes:
-        scanner: Scanner that tracks the mode, position and user state.
-        tokens: Iterator over the tokens produced by the scanner.
+        lexer: Lexer that supplies the rules and user state factory.
+        mode: Name of the mode used for the next match.
+        lineno: One-based line number of the next character to match.
+        offset: Zero-based column of the next character to match.
+        state: User state shared by all handlers for this input.
 
     Example:
         >>> lexer = Lexer({
@@ -115,25 +117,17 @@ class LexBuffer[T](Iterator[Token]):
         Raises:
             LexingError: If the initial mode is unknown.
         """
-        self.scanner = Scanner(lexer, var)
-        self.tokens = self.scanner.scan(src)
-
-    def __next__(self) -> Token:
-        """Read one token from the input.
-
-        Returns:
-            The next token in source order.
-
-        Raises:
-            StopIteration: If no tokens remain.
-            LexingError: If no rule matches or a handler selects an unknown mode.
-        """
-        return next(self.tokens)
+        self.lexer = lexer
+        self.src: str | None = src
+        self.position: tuple[int, int] = (1, 0)
+        self.mode = var
+        self.pending: Iterator[Token] = iter(())
+        self.running = False
 
     @property
     def mode(self) -> str:
         """The lexer mode used for the next match."""
-        return self.scanner.mode
+        return self.var
 
     @mode.setter
     def mode(self, mode: str) -> None:
@@ -145,119 +139,100 @@ class LexBuffer[T](Iterator[Token]):
         Raises:
             LexingError: If the mode is unknown.
         """
-        self.scanner.set_mode(mode)
+        if mode not in self.lexer.patterns:
+            raise LexingError(f"Unknown lexer mode {mode!r}", self.lineno, self.offset)
+        self.var = mode
 
     @property
     def lineno(self) -> int:
         """One-based line number of the next character to match."""
-        return self.scanner.lineno
+        return self.position[0]
 
     @property
     def offset(self) -> int:
         """Zero-based column of the next character to match."""
-        return self.scanner.offset
+        return self.position[1]
 
     @property
     def state(self) -> T:
         """User state created on first access or when iteration begins."""
-        return self.scanner.state
+        if not hasattr(self, "user_state"):
+            self.user_state = self.lexer.state_factory()
+        return self.user_state
 
+    def __next__(self) -> Token:
+        """Read one token from the input.
 
-class Scanner[T]:
-    """Tracks one input without retaining a reference to its LexBuffer.
-
-    Attributes:
-        lexer: Lexer that supplies the compiled rules and state factory.
-        mode: Name of the current lexer mode.
-        lineno: One-based line number of the next character.
-        offset: Zero-based column of the next character.
-    """
-
-    def __init__(self, lexer: Lexer[T], mode: str) -> None:
-        """Initialise the scanner at the beginning of the input.
-
-        Args:
-            lexer: Lexer that defines the available modes.
-            mode: Name of the initial lexer mode.
+        Returns:
+            The next token in source order.
 
         Raises:
-            LexingError: If the initial mode is unknown.
-        """
-        self.lexer = lexer
-        self.lineno = 1
-        self.offset = 0
-        self.set_mode(mode)
-
-    def set_mode(self, mode: str) -> None:
-        """Change the mode without advancing the input.
-
-        Args:
-            mode: Name of the mode to select.
-
-        Raises:
-            LexingError: If the mode is unknown.
-        """
-        if mode not in self.lexer.patterns:
-            raise LexingError(f"Unknown lexer mode {mode!r}", self.lineno, self.offset)
-        self.mode = mode
-
-    @cached_property
-    def state(self) -> T:
-        """The user state shared by all handlers for this input."""
-        return self.lexer.state_factory()
-
-    def scan(self, src: str) -> Iterator[Token]:
-        """Match rules in the current mode until the input is exhausted.
-
-        Args:
-            src: Source string to tokenise.
-
-        Yields:
-            Tokens in source order, including any emitted by an end-of-input rule.
-
-        Raises:
+            StopIteration: If no tokens remain.
             LexingError: If no rule matches or a handler selects an unknown mode.
+            ValueError: If the buffer is already processing a match.
+            RuntimeError: If a callback raises StopIteration.
         """
-        state = self.state
-        ended = False
+        if self.running:
+            raise ValueError("LexBuffer is already executing")
 
-        while not ended:
-            # Give an end-of-input rule one chance to emit final tokens.
-            ended = not src
+        self.running = True
+        try:
+            while True:
+                token = next(self.pending, None)
+                if token is not None:
+                    return token
+                if self.src is None:
+                    break
 
-            for regex, pattern in self.lexer.patterns[self.mode]:
-                match = regex.match(src)
-                if match is None:
-                    continue
+                state = self.state
+                src = self.src
+                for regex, handler in self.lexer.patterns[self.mode]:
+                    match = regex.match(src)
+                    if match is not None:
+                        break
+                else:
+                    if not src:
+                        self.src = None
+                        break
+                    raise LexingError(
+                        f"Unexpected character: {src[0]}", self.lineno, self.offset
+                    )
+
                 matched = match.group(0)
                 logger.debug(
                     "Pattern matched: %s (from %s), %s", regex, self.mode, repr(matched)
                 )
-                lineno, offset = self.lineno, self.offset
-                src = src[len(matched) :]
+                # An empty string still allows one final match at end of input.
+                self.src = src[len(matched) :] if src else None
+                lineno, offset = self.position
                 newlines = matched.count("\n")
-                self.lineno += newlines
                 if newlines:
-                    self.offset = len(matched) - matched.rindex("\n") - 1
-                else:
-                    self.offset += len(matched)
-                match pattern:
-                    case str():
-                        self.set_mode(pattern)
-                    case type():
-                        yield pattern(matched, lineno=lineno, offset=offset)
-                    case _:
-                        token = pattern(matched, state, lineno, offset)
-                        match token:
-                            case Token():
-                                yield token
-                            case list():
-                                yield from token
-                            case _:
-                                self.set_mode(token)
-                break
-            else:
-                if src:
-                    raise LexingError(
-                        f"Unexpected character: {src[0]}", self.lineno, self.offset
+                    self.position = (
+                        lineno + newlines,
+                        len(matched) - matched.rindex("\n") - 1,
                     )
+                else:
+                    self.position = lineno, offset + len(matched)
+
+                if isinstance(handler, type):
+                    return handler(matched, lineno=lineno, offset=offset)
+                result = (
+                    handler
+                    if isinstance(handler, str)
+                    else handler(matched, state, lineno, offset)
+                )
+                if isinstance(result, Token):
+                    return result
+                if isinstance(result, list):
+                    self.pending = iter(result)
+                else:
+                    self.mode = result
+        except BaseException as error:
+            self.src = None
+            self.pending = iter(())
+            if isinstance(error, StopIteration):
+                raise RuntimeError("Lexer callback raised StopIteration") from error
+            raise
+        finally:
+            self.running = False
+        raise StopIteration
