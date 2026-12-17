@@ -75,9 +75,6 @@ class Lexer[T]:
 
         Returns:
             A new LexBuffer that reads tokens on demand.
-
-        Raises:
-            LexingError: If the initial mode is unknown.
         """
         return LexBuffer(self, var, src)
 
@@ -85,7 +82,7 @@ class Lexer[T]:
 class LexBuffer[T](Iterator[Token]):
     """A single-pass token iterator for one input.
 
-    The buffer checks a new mode when it next matches input. If a handler
+    The buffer checks the current mode before each match. If a handler
     emitted several tokens, the buffer returns all of them before that match.
 
     Attributes:
@@ -119,12 +116,7 @@ class LexBuffer[T](Iterator[Token]):
             lexer: Lexer that provides the rules and state factory.
             var: Name of the initial lexer mode.
             src: Source string to tokenise.
-
-        Raises:
-            LexingError: If the initial mode is unknown.
         """
-        if var not in lexer.patterns:
-            raise LexingError(f"Unknown lexer mode {var!r}", 1, 0)
         self.patterns = lexer.patterns
         self.src: str = src
         self.mode = var

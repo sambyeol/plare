@@ -445,10 +445,20 @@ def test_empty_input_emits_all_final_tokens_once() -> None:
         next(buf)
 
 
-def test_unknown_initial_mode_is_rejected_immediately() -> None:
-    """Checks that lexing rejects an unknown initial mode before iteration."""
-    with pytest.raises(LexingError, match="unknown"):
-        word_lexer.lex("unknown", "")
+def test_unknown_initial_mode_is_rejected_on_first_read() -> None:
+    """Check that even empty input validates the mode on the first read."""
+    buf = word_lexer.lex("unknown", "")
+    with pytest.raises(LexingError, match="unknown") as error:
+        next(buf)
+    assert (error.value.lineno, error.value.offset) == (1, 0)
+
+
+def test_initial_mode_can_be_corrected_before_first_read() -> None:
+    """Check that the first match uses the current mode."""
+    buf = word_lexer.lex("unknown", "abc")
+    buf.mode = "start"
+    token = next(buf)
+    assert isinstance(token, WORD) and token.value == "abc"
 
 
 def test_invalid_mode_is_rejected_at_the_next_match() -> None:
