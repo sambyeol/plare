@@ -278,8 +278,10 @@ def test_user_state_factory_called_per_lex() -> None:
 def test_empty_input_produces_no_tokens() -> None:
     """An empty string yields no tokens."""
     lexer: Lexer[None] = Lexer({"start": [(r"\d+", NUM_A)]})
-    tokens = list(lexer.lex("start", ""))
-    assert tokens == []
+    buf = lexer.lex("start", "")
+    assert buf.src == ""
+    assert list(buf) == []
+    assert buf.src is None
 
 
 def test_single_char_token_position() -> None:
@@ -350,9 +352,10 @@ def test_buffer_tracks_mode_and_position_between_tokens() -> None:
     assert isinstance(number, NUM_A) and number.value == 42
     assert (number.lineno, number.offset) == (2, 5)
     assert (buf.lineno, buf.offset) == (2, 7)
+    assert buf.src == ""
     with pytest.raises(StopIteration):
         next(buf)
-    assert buf.src == ""
+    assert buf.src is None
     assert list(buf) == []
 
 
@@ -436,7 +439,7 @@ def test_empty_input_emits_all_final_tokens_once() -> None:
     buf = lexer.lex("start", "")
     first = next(buf)
     assert isinstance(first, WORD) and first.value == "a"
-    assert buf.src == ""
+    assert buf.src is None
     second = next(buf)
     assert isinstance(second, WORD) and second.value == "b"
     with pytest.raises(StopIteration):
@@ -469,7 +472,10 @@ def test_invalid_mode_is_rejected_at_the_next_match() -> None:
     with pytest.raises(LexingError) as error:
         next(buf)
     assert (error.value.lineno, error.value.offset) == (1, 3)
-    assert buf.src == " def"
+    assert (buf.lineno, buf.offset) == (1, 3)
+    assert buf.src is None
+    with pytest.raises(StopIteration):
+        next(buf)
 
 
 def test_buffer_stays_exhausted_after_handler_failure() -> None:

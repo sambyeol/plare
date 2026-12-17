@@ -87,13 +87,13 @@ class LexBuffer[T](Iterator[Token]):
 
     Attributes:
         patterns: Compiled rules shared with the lexer.
-        src: Remaining source text.
+        src: Remaining text. An empty string allows one final match at EOF.
+            None means matching has ended, though pending tokens may remain.
         mode: Name of the mode used for the next match.
         lineno: One-based line number of the next character to match.
         offset: Zero-based column of the next character to match.
         state: User state passed to handlers for this input.
         pending: Tokens still to return from the last match.
-        ended: Whether the buffer has finished matching input.
         running: Whether the buffer is currently reading a token.
 
     Example:
@@ -118,13 +118,12 @@ class LexBuffer[T](Iterator[Token]):
             src: Source string to tokenise.
         """
         self.patterns = lexer.patterns
-        self.src: str = src
+        self.src: str | None = src
         self.mode = var
         self.lineno: int = 1
         self.offset: int = 0
         self.state: T = lexer.state_factory()
         self.pending: Iterator[Token] = iter(())
-        self.ended = False
         self.running = False
 
     def __next__(self) -> Token:
@@ -148,7 +147,8 @@ class LexBuffer[T](Iterator[Token]):
                 token = next(self.pending, None)
                 if token is not None:
                     return token
-                if self.ended:
+                src = self.src
+                if src is None:
                     break
 
                 patterns = self.patterns.get(self.mode)
@@ -157,24 +157,23 @@ class LexBuffer[T](Iterator[Token]):
                         f"Unknown lexer mode {self.mode!r}", self.lineno, self.offset
                     )
 
-                # Give end-of-input rules one opportunity to emit final tokens.
-                self.ended = not self.src
                 for regex, handler in patterns:
-                    match = regex.match(self.src)
+                    match = regex.match(src)
                     if match is not None:
                         break
                 else:
-                    if self.ended:
+                    if not src:
+                        self.src = None
                         break
                     raise LexingError(
-                        f"Unexpected character: {self.src[0]}", self.lineno, self.offset
+                        f"Unexpected character: {src[0]}", self.lineno, self.offset
                     )
 
                 matched = match.group(0)
                 logger.debug(
                     "Pattern matched: %s (from %s), %s", regex, self.mode, repr(matched)
                 )
-                self.src = self.src[len(matched) :]
+                self.src = src[len(matched) :] if src else None
                 lineno, offset = self.lineno, self.offset
                 newlines = matched.count("\n")
                 if newlines:
@@ -197,7 +196,7 @@ class LexBuffer[T](Iterator[Token]):
                 else:
                     self.mode = result
         except BaseException as error:
-            self.ended = True
+            self.src = None
             self.pending = iter(())
             if isinstance(error, StopIteration):
                 raise RuntimeError("Lexer callback raised StopIteration") from error
