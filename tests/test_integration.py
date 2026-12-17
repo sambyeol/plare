@@ -405,6 +405,22 @@ def test_left_associativity_subtraction() -> None:
     assert parse_eval("10 - 3 - 2") == 5
 
 
+def test_parser_selects_lexer_mode_for_signed_numbers() -> None:
+    """The first -2 is a signed literal and the second is a subtraction."""
+    lexer = Lexer[None]({"number": [(r"-?\d+", NUM)], "operator": [(r"-", MINUS)]})
+    lexbuf = lexer.lex("number", "-2-2")
+    session = expr_parser.start("expr")
+
+    for token in lexbuf:
+        session.offer(token)
+        lexbuf.mode = "number" if session.can_shift(NUM) else "operator"
+
+    result = session.finish()
+    assert isinstance(result, Sub)
+    assert isinstance(result.l, Num)
+    assert eval_expr(result) == -4
+
+
 def test_left_associativity_division() -> None:
     """12 / 4 / 3 == 1: division is left-associative → (12/4)/3."""
     assert parse_eval("12 / 4 / 3") == 1

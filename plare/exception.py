@@ -15,10 +15,10 @@ class PlareException(Exception):
 
 
 class LexingError(PlareException):
-    """Raised by ``Lexer.lex`` when no pattern matches the remaining input.
+    """Raised for an unknown lexer mode or an unmatched input character.
 
     Attributes:
-        message: Human-readable description including the offending character.
+        message: Human-readable description including the mode or character.
         lineno: 1-based line number of the failure position.
         offset: 0-based column offset of the failure position.
     """

@@ -13,7 +13,7 @@ from types import NoneType
 import pytest
 
 from plare.exception import LexingError
-from plare.lexer import Lexer
+from plare.lexer import LexBuffer, Lexer
 from plare.token import Token
 
 # ---------------------------------------------------------------------------
@@ -316,3 +316,120 @@ def test_multiple_tokens_same_line() -> None:
     assert len(tokens) == 3
     assert tokens[0].offset < tokens[1].offset < tokens[2].offset
     assert tokens[0].lineno == tokens[1].lineno == tokens[2].lineno == 1
+
+
+# ---------------------------------------------------------------------------
+# Section 6: Stepping through an input
+# ---------------------------------------------------------------------------
+
+
+def test_buffer_tracks_mode_and_position_between_tokens() -> None:
+    lexer = Lexer[None](
+        {
+            "start": [(r"\s+", "word")],
+            "word": [(r"[a-z]+", WORD)],
+            "number": [(r"\d+", NUM_A)],
+        }
+    )
+    buf: LexBuffer[None] = lexer.lex("start", "\n  abc42")
+    assert iter(buf) is buf
+    assert (buf.mode, buf.lineno, buf.offset) == ("start", 1, 0)
+
+    word = next(buf)
+    assert isinstance(word, WORD) and word.value == "abc"
+    assert (word.lineno, word.offset) == (2, 2)
+    assert (buf.mode, buf.lineno, buf.offset) == ("word", 2, 5)
+
+    buf.mode = "number"
+    number = next(buf)
+    assert isinstance(number, NUM_A) and number.value == 42
+    assert (number.lineno, number.offset) == (2, 5)
+    assert (buf.lineno, buf.offset) == (2, 7)
+    with pytest.raises(StopIteration):
+        next(buf)
+    assert list(buf) == []
+
+
+def test_interleaved_buffers_create_user_state_lazily() -> None:
+    counters: list[Counter] = []
+
+    def factory() -> Counter:
+        counters.append(Counter())
+        return counters[-1]
+
+    def count(text: str, state: Counter, lineno: int, offset: int) -> WORD:
+        state.count += 1
+        return WORD(text, lineno=lineno, offset=offset)
+
+    lexer = Lexer[Counter](
+        {"start": [(r".", count)], "skip": [(r".", "start")]}, factory
+    )
+    a = lexer.lex("start", "ab")
+    b = lexer.lex("start", "xy")
+    b.mode = "skip"
+    assert not counters
+    assert isinstance(next(a), WORD)
+    assert a.state.count == 1
+    assert len(counters) == 1
+    assert b.mode == "skip" and b.offset == 0
+    b.state.count = 10
+    assert next(b).offset == 1
+    assert next(a).offset == 1
+    assert a.state.count == 2 and b.state.count == 11
+    assert len(counters) == 2
+
+
+def test_mode_change_preserves_tokens_from_a_single_match() -> None:
+    def split(text: str, state: None, lineno: int, offset: int) -> list[Token]:
+        return [WORD(c, lineno=lineno, offset=offset + i) for i, c in enumerate(text)]
+
+    lexer = Lexer[None]({"letters": [(r"ab", split)], "number": [(r"\d+", NUM_A)]})
+    buf = lexer.lex("letters", "ab3")
+    assert next(buf).offset == 0
+    assert buf.offset == 2
+    buf.mode = "number"
+    assert next(buf).offset == 1
+    assert buf.offset == 2
+    assert isinstance(next(buf), NUM_A)
+
+
+def test_empty_input_emits_all_final_tokens_once() -> None:
+    def end(text: str, state: None, lineno: int, offset: int) -> list[Token]:
+        return [WORD(value, lineno=lineno, offset=offset) for value in ("a", "b")]
+
+    lexer = Lexer[None]({"start": [(r"$", end)]})
+    buf = lexer.lex("start", "")
+    first = next(buf)
+    assert isinstance(first, WORD) and first.value == "a"
+    second = next(buf)
+    assert isinstance(second, WORD) and second.value == "b"
+    with pytest.raises(StopIteration):
+        next(buf)
+    with pytest.raises(StopIteration):
+        next(buf)
+
+
+def test_unknown_initial_mode_is_rejected_immediately() -> None:
+    with pytest.raises(LexingError, match="unknown"):
+        word_lexer.lex("unknown", "")
+
+
+def test_invalid_mode_does_not_consume_input_or_change_mode() -> None:
+    buf = word_lexer.lex("start", "abc def")
+    next(buf)
+    with pytest.raises(LexingError) as error:
+        buf.mode = "unknown"
+    assert (error.value.lineno, error.value.offset) == (1, 3)
+    assert buf.mode == "start"
+    assert next(buf).offset == 4
+
+
+def test_buffer_stays_exhausted_after_handler_failure() -> None:
+    def fail(text: str, state: None, lineno: int, offset: int) -> Token:
+        raise ValueError("invalid token")
+
+    buf = Lexer[None]({"start": [(r"!", fail), (r"\w+", WORD)]}).lex("start", "!abc")
+    with pytest.raises(ValueError, match="invalid token"):
+        next(buf)
+    with pytest.raises(StopIteration):
+        next(buf)
