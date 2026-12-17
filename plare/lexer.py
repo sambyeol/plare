@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from types import NoneType
 from typing import Callable
 
 from plare.exception import LexingError, PlareRuntimeError
@@ -47,7 +46,7 @@ class Lexer[T]:
                 ]
             ],
         ],
-        state_factory: Callable[[], T] = NoneType,
+        state_factory: Callable[[], T] = lambda: None,
     ) -> None:
         """Compile the rules for each lexer mode.
 
