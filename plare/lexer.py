@@ -175,12 +175,8 @@ class LexBuffer[T](Iterator[Token]):
                 logger.debug(
                     "Pattern matched: %s (from %s), %s", regex, self.mode, repr(matched)
                 )
-                if len(src) > 0:
-                    # Keep "" after the last character so an EOF rule can match.
-                    self.src = src[len(matched) :]
-                else:
-                    # The EOF rule has matched once and must not run again.
-                    self.src = None
+                # Keep "" for one final match at EOF, then set src to None.
+                self.src = src[len(matched) :] if len(src) > 0 else None
 
                 lineno, offset = self.lineno, self.offset
                 newlines = matched.count("\n")
