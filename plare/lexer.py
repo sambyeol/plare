@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from types import NoneType
 from typing import Callable
 
-from plare.exception import LexingError
+from plare.exception import LexingError, PlareRuntimeError
 from plare.token import Token
 from plare.utils import logger
 
@@ -135,11 +135,11 @@ class LexBuffer[T](Iterator[Token]):
         Raises:
             StopIteration: If no tokens remain.
             LexingError: If the current mode is unknown or no rule matches.
-            ValueError: If the buffer is already processing a match.
-            RuntimeError: If a callback raises StopIteration.
+            PlareRuntimeError: If the buffer is already processing a match
+                or a callback raises StopIteration.
         """
         if self.running:
-            raise ValueError("LexBuffer is already executing")
+            raise PlareRuntimeError("LexBuffer is already executing")
 
         self.running = True
         try:
@@ -199,7 +199,9 @@ class LexBuffer[T](Iterator[Token]):
             self.src = None
             self.pending = iter(())
             if isinstance(error, StopIteration):
-                raise RuntimeError("Lexer callback raised StopIteration") from error
+                raise PlareRuntimeError(
+                    "Lexer callback raised StopIteration"
+                ) from error
             raise
         finally:
             self.running = False

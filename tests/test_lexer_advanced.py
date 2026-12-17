@@ -13,7 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from plare.exception import LexingError
+from plare.exception import LexingError, PlareException, PlareRuntimeError
 from plare.lexer import LexBuffer, Lexer
 from plare.token import Token
 
@@ -488,12 +488,26 @@ def test_buffer_stays_exhausted_after_handler_failure() -> None:
         next(buf)
 
 
+def test_handler_cannot_reenter_the_same_buffer() -> None:
+    """Check that a recursive read raises a Plare error and ends iteration."""
+    handler = Mock()
+    buf = Lexer[None]({"start": [(r"!", handler), (r"\w+", WORD)]}).lex("start", "!abc")
+    # The handler tries to read its return value from the same buffer.
+    handler.side_effect = buf
+    with pytest.raises(PlareException) as error:
+        next(buf)
+    assert isinstance(error.value, PlareRuntimeError)
+    with pytest.raises(StopIteration):
+        next(buf)
+
+
 def test_handler_stop_iteration_is_not_end_of_input() -> None:
     """Check that a handler cannot silently truncate the token stream."""
-    fail = Mock(side_effect=StopIteration("invalid token"))
+    cause = StopIteration("invalid token")
+    fail = Mock(side_effect=cause)
     buf = Lexer[None]({"start": [(r"!", fail), (r"\w+", WORD)]}).lex("start", "!abc")
-    with pytest.raises(RuntimeError) as error:
+    with pytest.raises(PlareRuntimeError) as error:
         next(buf)
-    assert isinstance(error.value.__cause__, StopIteration)
+    assert error.value.__cause__ is cause
     with pytest.raises(StopIteration):
         next(buf)
