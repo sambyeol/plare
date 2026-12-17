@@ -1,20 +1,7 @@
-"""Regex-driven, stateful lexer for the Plare framework.
+"""Tokenise source text with ordered regular expressions and named modes.
 
-A ``Lexer`` is configured with a dictionary that maps *state names* to ordered
-lists of ``(pattern, handler)`` pairs.  At each position in the input the lexer
-tries each pattern for the current state in order; the first match wins.
-
-Handler types
--------------
-* ``str`` — transition to a new state without emitting a token.
-* ``type[Token]`` subclass — construct one token from the matched text and emit
-  it, then stay in the current state.
-* ``Callable[[str, T, int, int], Token | str | list[Token]]`` — a function
-  receiving ``(matched_text, user_state, lineno, offset)`` that can emit a
-  single token, a list of tokens, or return a string to transition states.
-
-Each ``LexBuffer`` creates its user state on first use and passes it to all
-callable handlers.  If ``state_factory`` is omitted, the user state is ``None``.
+Configure a Lexer once and call its lex method for each input. Each call
+returns an independent LexBuffer that reads tokens on demand.
 """
 
 from __future__ import annotations
@@ -22,6 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from functools import cached_property
+from types import NoneType
 from typing import Callable
 
 from plare.exception import LexingError
@@ -30,26 +18,21 @@ from plare.utils import logger
 
 
 class Lexer[T]:
-    """Stateful lexer that tokenises a string according to named pattern states.
+    """A lexer that applies the first matching rule in the current mode.
 
-    Args:
-        patterns: A dict mapping state name → ordered list of
-            ``(regex_string, handler)`` pairs.  Patterns are compiled once at
-            construction time.
-        state_factory: Zero-argument callable that produces the initial user
-            state object passed to callable handlers.  Defaults to
-            ``lambda: None``.
+    A string handler changes the mode without emitting a token. A token
+    class creates one token from the matched text. A callable receives
+    (matched_text, user_state, lineno, offset) and returns a token, a list
+    of tokens, or the name of the next mode.
 
-    Example::
+    Attributes:
+        patterns: Compiled rules in matching order for each mode.
+        state_factory: Factory for the user state shared by one input's handlers.
 
-        lexer = Lexer({
-            "start": [
-                (r"\\d+", NUM),
-                (r"\\+",  PLUS),
-                (r" +",   "start"),  # skip whitespace by re-entering start
-            ]
-        })
-        tokens = list(lexer.lex("start", "1 + 2"))
+    Example:
+        >>> lexer = Lexer({"start": [(r"[0-9]+", Token), (r" +", "start")]})
+        >>> [token.offset for token in lexer.lex("start", "12 34")]
+        [0, 3]
     """
 
     def __init__(
@@ -65,8 +48,15 @@ class Lexer[T]:
                 ]
             ],
         ],
-        state_factory: Callable[[], T] = lambda: None,
+        state_factory: Callable[[], T] = NoneType,
     ) -> None:
+        """Compile the rules for each lexer mode.
+
+        Args:
+            patterns: Mapping from mode names to ordered (regex, handler) pairs.
+            state_factory: Zero-argument callable that creates the user state
+                for each input. The default returns None.
+        """
         self.patterns = {
             token: [(re.compile(r), pattern) for r, pattern in patterns[token]]
             for token in patterns
@@ -75,21 +65,14 @@ class Lexer[T]:
         logger.info("Lexer created")
 
     def lex(self, var: str, src: str) -> LexBuffer[T]:
-        """Tokenise ``src`` starting in state ``var``.
-
-        Scans ``src`` left-to-right.  At each position, the patterns for the
-        current state are tried in order; the first match is consumed and its
-        handler is invoked.  Unmatched input raises ``LexingError``.
-
-        ``lineno`` and ``offset`` are tracked across newlines: ``lineno`` is
-        1-based, ``offset`` resets to 0 at the start of each new line.
+        """Create a token iterator for the given source string.
 
         Args:
-            var: Name of the initial lexer state (must be a key in ``patterns``).
+            var: Name of the initial lexer mode.
             src: Source string to tokenise.
 
         Returns:
-            A new ``LexBuffer`` that reads tokens from ``src`` on demand.
+            A new LexBuffer that reads tokens on demand.
 
         Raises:
             LexingError: If the initial mode is unknown.
@@ -100,70 +83,141 @@ class Lexer[T]:
 class LexBuffer[T](Iterator[Token]):
     """A single-pass token iterator for one input.
 
-    Set ``mode`` before reading a token to select the rules for the next match.
+    Set mode before reading a token to select the rules for the next match.
     If a handler emitted several tokens, the buffer returns all of them before
-    matching more input.  After the last token, ``next()`` raises ``StopIteration``.
+    matching more input.
 
-    Example::
+    Attributes:
+        scanner: Scanner that tracks the mode, position and user state.
+        tokens: Iterator over the tokens produced by the scanner.
 
-        buf = lexer.lex("start", "import pkg.item")
-        keyword = next(buf)
-        buf.mode = "module_path"
-        path = next(buf)
+    Example:
+        >>> lexer = Lexer({
+        ...     "word": [(r"[a-z]+", Token)],
+        ...     "number": [(r"[0-9]+", Token)],
+        ... })
+        >>> buf = lexer.lex("word", "abc42")
+        >>> next(buf).offset
+        0
+        >>> buf.mode = "number"
+        >>> next(buf).offset
+        3
     """
 
     def __init__(self, lexer: Lexer[T], var: str, src: str) -> None:
-        self._scanner = _Scanner(lexer, var)
-        self._tokens = self._scanner.scan(src)
+        """Prepare a buffer without consuming input.
+
+        Args:
+            lexer: Lexer that provides the rules and state factory.
+            var: Name of the initial lexer mode.
+            src: Source string to tokenise.
+
+        Raises:
+            LexingError: If the initial mode is unknown.
+        """
+        self.scanner = Scanner(lexer, var)
+        self.tokens = self.scanner.scan(src)
 
     def __next__(self) -> Token:
-        """Read one token, raising ``LexingError`` on unmatched input."""
-        return next(self._tokens)
+        """Read one token from the input.
+
+        Returns:
+            The next token in source order.
+
+        Raises:
+            StopIteration: If no tokens remain.
+            LexingError: If no rule matches or a handler selects an unknown mode.
+        """
+        return next(self.tokens)
 
     @property
     def mode(self) -> str:
-        """Current lexer mode. Assigning an unknown mode raises ``LexingError``."""
-        return self._scanner.mode
+        """The lexer mode used for the next match."""
+        return self.scanner.mode
 
     @mode.setter
     def mode(self, mode: str) -> None:
-        self._scanner.set_mode(mode)
+        """Select the rules for the next match.
+
+        Args:
+            mode: Name of a mode defined by the lexer.
+
+        Raises:
+            LexingError: If the mode is unknown.
+        """
+        self.scanner.set_mode(mode)
 
     @property
     def lineno(self) -> int:
         """One-based line number of the next character to match."""
-        return self._scanner.lineno
+        return self.scanner.lineno
 
     @property
     def offset(self) -> int:
         """Zero-based column of the next character to match."""
-        return self._scanner.offset
+        return self.scanner.offset
 
     @property
     def state(self) -> T:
         """User state created on first access or when iteration begins."""
-        return self._scanner.state
+        return self.scanner.state
 
 
-class _Scanner[T]:
-    """Keep the scan state separate so the generator never holds its buffer."""
+class Scanner[T]:
+    """Tracks one input without retaining a reference to its LexBuffer.
+
+    Attributes:
+        lexer: Lexer that supplies the compiled rules and state factory.
+        mode: Name of the current lexer mode.
+        lineno: One-based line number of the next character.
+        offset: Zero-based column of the next character.
+    """
 
     def __init__(self, lexer: Lexer[T], mode: str) -> None:
+        """Initialise the scanner at the beginning of the input.
+
+        Args:
+            lexer: Lexer that defines the available modes.
+            mode: Name of the initial lexer mode.
+
+        Raises:
+            LexingError: If the initial mode is unknown.
+        """
         self.lexer = lexer
         self.lineno = 1
         self.offset = 0
         self.set_mode(mode)
 
     def set_mode(self, mode: str) -> None:
+        """Change the mode without advancing the input.
+
+        Args:
+            mode: Name of the mode to select.
+
+        Raises:
+            LexingError: If the mode is unknown.
+        """
         if mode not in self.lexer.patterns:
             raise LexingError(f"Unknown lexer mode {mode!r}", self.lineno, self.offset)
         self.mode = mode
 
     @cached_property
     def state(self) -> T:
+        """The user state shared by all handlers for this input."""
         return self.lexer.state_factory()
 
     def scan(self, src: str) -> Iterator[Token]:
+        """Match rules in the current mode until the input is exhausted.
+
+        Args:
+            src: Source string to tokenise.
+
+        Yields:
+            Tokens in source order, including any emitted by an end-of-input rule.
+
+        Raises:
+            LexingError: If no rule matches or a handler selects an unknown mode.
+        """
         state = self.state
         ended = False
 
