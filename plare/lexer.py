@@ -143,7 +143,7 @@ class LexBuffer[T](Iterator[Token]):
         self.running = True
         try:
             while True:
-                # An EOF rule can leave tokens pending even after src becomes None.
+                # One match can produce several tokens. Return them one at a time.
                 token = next(self.pending, None)
                 if token is not None:
                     return token
@@ -163,10 +163,12 @@ class LexBuffer[T](Iterator[Token]):
                     if match is not None:
                         break
                 else:
-                    # Reaching EOF without a matching rule ends iteration normally.
                     if len(src) == 0:
+                        # Reaching EOF without a matching rule ends iteration normally.
                         self.src = None
                         break
+
+                    # No rule in the current mode matches the next character.
                     raise LexingError(
                         f"Unexpected character: {src[0]}", self.lineno, self.offset
                     )
