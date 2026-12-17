@@ -62,29 +62,6 @@ assert isinstance(result, Exp)
 print(result.value)  # 3
 ```
 
-## Reading One Token at a Time
-
-`lexer.lex(var, src)` returns a `LexBuffer`. Use `next(buf)` to read one token or iterate over the remaining tokens with a `for` loop. After the last token, `next(buf)` raises `StopIteration`.
-
-Set `buf.mode` to choose the rules for the next match. Tokens already produced by a handler are returned in order before the next match. `buf.lineno` and `buf.offset` point to the next character to scan, and `buf.state` gives you the user state shared by this input's handlers.
-
-The example below reuses the parser above. It reads `-3` as a signed number, then switches to operator mode so that `+` is a separate token. `can_shift(NUM)` checks whether the parser can shift a number immediately.
-
-```python
-signed_lexer = Lexer[None](
-    {"number": [(r"[+-]?\d+", NUM)], "operator": [(r"\+", PLUS)]}
-)
-buf = signed_lexer.lex("number", "-3+2")
-session = parser.start("exp")
-for token in buf:
-    session.offer(token)
-    buf.mode = "number" if session.can_shift(NUM) else "operator"
-
-result = session.finish()
-assert isinstance(result, Exp)
-print(result.value)  # -1
-```
-
 ## Examples
 
 - [`examples/calc/`](examples/calc/) — integer arithmetic with operator precedence

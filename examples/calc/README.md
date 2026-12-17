@@ -94,13 +94,12 @@ from plare.lexer import Lexer
 lexer = Lexer({ ... })
 ```
 
-`lexer.lex()` takes an initial mode and a source string. It returns a `LexBuffer` that you can pass directly to the parser or read one token at a time with `next()`.
-
+The `lex` method in the lexer gets a start rule set and string to parse and will returns a generator of `Token`s sequentially.
+For example, you can start to parse `"1 + 2"` from `"start"` as follows:
 ```python
 lexed = lexer.lex("start", "1 + 2")
-first = next(lexed)
-assert isinstance(first, NUM) and first.value == 1
 ```
+
 
 ## Defining Parser
 A parser convert a sequence of tokens into a desired form of tree based on a context free grammar (CFG).
