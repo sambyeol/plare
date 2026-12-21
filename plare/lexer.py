@@ -1,18 +1,21 @@
 """Tokenise source text with ordered regular expressions and named modes.
 
-Configure a Lexer once and call its lex method for each input. Each call
-returns an independent LexBuffer that reads tokens on demand.
+Use Lexer.lex() for a token generator or Lexer.start() for a LexBuffer
+whose mode and position can be changed between matches.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
-from typing import Callable
+from collections.abc import Callable, Generator, Iterator
 
 from plare.exception import LexingError, PlareRuntimeError
 from plare.token import Token
 from plare.utils import logger
+
+type LexerHandler[T] = (
+    Callable[[str, T, int, int], Token | str | list[Token]] | type[Token] | str
+)
 
 
 class Lexer[T]:
@@ -35,17 +38,7 @@ class Lexer[T]:
 
     def __init__(
         self,
-        patterns: dict[
-            str,
-            list[
-                tuple[
-                    str,
-                    Callable[[str, T, int, int], Token | str | list[Token]]
-                    | type[Token]
-                    | str,
-                ]
-            ],
-        ],
+        patterns: dict[str, list[tuple[str, LexerHandler[T]]]],
         state_factory: Callable[[], T] = lambda: None,
     ) -> None:
         """Compile the rules for each lexer mode.
@@ -62,8 +55,31 @@ class Lexer[T]:
         self.state_factory = state_factory
         logger.info("Lexer created")
 
-    def lex(self, var: str, src: str) -> LexBuffer[T]:
-        """Create a token iterator for the given source string.
+    def lex(self, var: str, src: str) -> Generator[Token, None, None]:
+        """Generate tokens from ``src`` starting in mode ``var``.
+
+        The first read creates the user state and starts matching. Use
+        ``start()`` to control the mode between matches.
+
+        Raises:
+            KeyError: If the current mode is unknown.
+            LexingError: If no rule matches the next character.
+        """
+        buf = LexBuffer(self, var, src)
+        # Yield matches directly so Python handles send() and generator errors.
+        while buf.src is not None:
+            # A caller can replace the lexer's rules between reads.
+            buf.patterns = self.patterns
+            if buf.mode not in buf.patterns:
+                raise KeyError(buf.mode)
+            result = buf.match_rule()
+            if isinstance(result, Token):
+                yield result
+            elif isinstance(result, list):
+                yield from result
+
+    def start(self, var: str, src: str) -> LexBuffer[T]:
+        """Start tokenising the given source string one token at a time.
 
         Each call creates the user state immediately. Matching starts when
         the caller requests the first token.
@@ -100,7 +116,7 @@ class LexBuffer[T](Iterator[Token]):
         ...     "word": [(r"[a-z]+", Token)],
         ...     "number": [(r"[0-9]+", Token)],
         ... })
-        >>> buf = lexer.lex("word", "abc42")
+        >>> buf = lexer.start("word", "abc42")
         >>> next(buf).offset
         0
         >>> buf.mode = "number"
@@ -148,59 +164,14 @@ class LexBuffer[T](Iterator[Token]):
                 if token is not None:
                     return token
 
-                src = self.src
-                if src is None:
+                if self.src is None:
                     break
 
-                patterns = self.patterns.get(self.mode)
-                if patterns is None:
-                    raise LexingError(
-                        f"Unknown lexer mode {self.mode!r}", self.lineno, self.offset
-                    )
-
-                for regex, handler in patterns:
-                    match = regex.match(src)
-                    if match is not None:
-                        break
-                else:
-                    if len(src) == 0:
-                        # Reaching EOF without a matching rule ends iteration normally.
-                        self.src = None
-                        break
-
-                    # No rule in the current mode matches the next character.
-                    raise LexingError(
-                        f"Unexpected character: {src[0]}", self.lineno, self.offset
-                    )
-
-                matched = match.group(0)
-                logger.debug(
-                    "Pattern matched: %s (from %s), %s", regex, self.mode, repr(matched)
-                )
-                # Keep "" for one final match at EOF, then set src to None.
-                self.src = src[len(matched) :] if len(src) > 0 else None
-
-                lineno, offset = self.lineno, self.offset
-                newlines = matched.count("\n")
-                if newlines:
-                    self.lineno += newlines
-                    self.offset = len(matched) - matched.rindex("\n") - 1
-                else:
-                    self.offset += len(matched)
-
-                if isinstance(handler, type):
-                    return handler(matched, lineno=lineno, offset=offset)
-                result = (
-                    handler
-                    if isinstance(handler, str)
-                    else handler(matched, self.state, lineno, offset)
-                )
+                result = self.match_rule()
                 if isinstance(result, Token):
                     return result
                 if isinstance(result, list):
                     self.pending = iter(result)
-                else:
-                    self.mode = result
         except BaseException as error:
             self.src = None
             self.pending = iter(())
@@ -212,3 +183,66 @@ class LexBuffer[T](Iterator[Token]):
         finally:
             self.running = False
         raise StopIteration
+
+    def match_rule(self) -> Token | list[Token] | None:
+        """Consume one match in the current mode and advance the input position.
+
+        Only iteration drains pending tokens from previous matches.
+
+        Returns:
+            The token or list of tokens from this match, or None for a mode
+            change or the end of input.
+
+        Raises:
+            LexingError: If the current mode is unknown or no rule matches.
+        """
+        src = self.src
+        if src is None:
+            return None
+
+        patterns = self.patterns.get(self.mode)
+        if patterns is None:
+            raise LexingError(
+                f"Unknown lexer mode {self.mode!r}", self.lineno, self.offset
+            )
+
+        for regex, handler in patterns:
+            match = regex.match(src)
+            if match is not None:
+                break
+        else:
+            if len(src) == 0:
+                # Reaching EOF without a matching rule ends iteration normally.
+                self.src = None
+                return None
+
+            raise LexingError(
+                f"Unexpected character: {src[0]}", self.lineno, self.offset
+            )
+
+        matched = match.group(0)
+        logger.debug(
+            "Pattern matched: %s (from %s), %s", regex, self.mode, repr(matched)
+        )
+        # Keep "" for one final match at EOF, then set src to None.
+        self.src = src[len(matched) :] if len(src) > 0 else None
+
+        lineno, offset = self.lineno, self.offset
+        newlines = matched.count("\n")
+        if newlines:
+            self.lineno += newlines
+            self.offset = len(matched) - matched.rindex("\n") - 1
+        else:
+            self.offset += len(matched)
+
+        if isinstance(handler, type):
+            return handler(matched, lineno=lineno, offset=offset)
+        result = (
+            handler
+            if isinstance(handler, str)
+            else handler(matched, self.state, lineno, offset)
+        )
+        if isinstance(result, (Token, list)):
+            return result
+        self.mode = result
+        return None

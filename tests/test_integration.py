@@ -408,7 +408,7 @@ def test_left_associativity_subtraction() -> None:
 def test_parser_selects_lexer_mode_for_signed_numbers() -> None:
     """The first -2 is a signed literal and the second is a subtraction."""
     lexer = Lexer[None]({"number": [(r"-?\d+", NUM)], "operator": [(r"-", MINUS)]})
-    lexbuf = lexer.lex("number", "-2-2")
+    lexbuf = lexer.start("number", "-2-2")
     session = expr_parser.start("expr")
 
     for token in lexbuf:

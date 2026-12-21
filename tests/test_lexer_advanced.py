@@ -8,7 +8,7 @@ error position inside a non-start state, and various edge cases.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from types import NoneType
+from types import GeneratorType, NoneType
 from unittest.mock import Mock
 
 import pytest
@@ -333,7 +333,7 @@ def test_buffer_tracks_mode_and_position_between_tokens() -> None:
             "number": [(r"\d+", NUM_A)],
         }
     )
-    buf: LexBuffer[None] = lexer.lex("start", "\n  abc42")
+    buf: LexBuffer[None] = lexer.start("start", "\n  abc42")
     assert iter(buf) is buf
     assert (buf.mode, buf.lineno, buf.offset) == ("start", 1, 0)
 
@@ -357,7 +357,7 @@ def test_buffer_tracks_mode_and_position_between_tokens() -> None:
 
 def test_buffer_uses_the_supplied_line_and_column() -> None:
     """Check that a source fragment can start partway through a line."""
-    buf = word_lexer.lex("start", "one\ntwo")
+    buf = word_lexer.start("start", "one\ntwo")
     buf.lineno = 12
     buf.offset = 4
     first = next(buf)
@@ -384,15 +384,15 @@ def count_word(text: str, state: Counter, lineno: int, offset: int) -> WORD:
     return WORD(text, lineno=lineno, offset=offset)
 
 
-def test_interleaved_buffers_create_user_state_at_lex_time() -> None:
+def test_interleaved_buffers_create_user_state_at_start() -> None:
     """Check that each buffer starts with its own replaceable user state."""
     factory = Mock(side_effect=Counter)
     lexer = Lexer[Counter](
         {"start": [(r".", count_word)], "skip": [(r".", "start")]}, factory
     )
-    a = lexer.lex("start", "ab")
+    a = lexer.start("start", "ab")
     factory.assert_called_once_with()
-    b = lexer.lex("start", "xy")
+    b = lexer.start("start", "xy")
     assert factory.call_count == 2
     assert a.state is not b.state
     b.mode = "skip"
@@ -421,12 +421,41 @@ def split_letters(text: str, state: None, lineno: int, offset: int) -> list[Toke
     return [WORD(c, lineno=lineno, offset=offset + i) for i, c in enumerate(text)]
 
 
+def test_match_rule_consumes_one_match_at_a_time() -> None:
+    """A mode switch, a multi-token match and EOF each take one call."""
+    lexer = Lexer[None](
+        {
+            "start": [(r"\n", "letters")],
+            "letters": [(r"[a-z]+", split_letters), (r"$", WORD)],
+        }
+    )
+    buf = lexer.start("start", "\nab")
+    assert buf.match_rule() is None
+    assert (buf.mode, buf.lineno, buf.offset) == ("letters", 2, 0)
+
+    letters = buf.match_rule()
+    assert isinstance(letters, list)
+    assert [token.offset for token in letters] == [0, 1]
+    end = buf.match_rule()
+    assert isinstance(end, WORD) and (end.lineno, end.offset) == (2, 2)
+    assert buf.match_rule() is None
+
+
+def test_match_rule_reports_unknown_mode_at_current_position() -> None:
+    buf = word_lexer.start("start", "abc")
+    assert isinstance(buf.match_rule(), WORD)
+    buf.mode = "missing"
+    with pytest.raises(LexingError, match="missing") as error:
+        buf.match_rule()
+    assert (error.value.lineno, error.value.offset) == (1, 3)
+
+
 def test_mode_change_preserves_tokens_from_a_single_match() -> None:
     """Checks that a mode change preserves tokens already produced by a match."""
     lexer = Lexer[None](
         {"letters": [(r"ab", split_letters)], "number": [(r"\d+", NUM_A)]}
     )
-    buf = lexer.lex("letters", "ab3")
+    buf = lexer.start("letters", "ab3")
     assert next(buf).offset == 0
     assert buf.offset == 2
     buf.mode = "number"
@@ -438,7 +467,7 @@ def test_mode_change_preserves_tokens_from_a_single_match() -> None:
 def test_empty_token_list_continues_to_the_next_match() -> None:
     """Check that a match with no tokens does not end iteration."""
     lexer = Lexer[None]({"start": [(r"!", Mock(return_value=[])), (r"\w+", WORD)]})
-    buf = lexer.lex("start", "!abc")
+    buf = lexer.start("start", "!abc")
     token = next(buf)
     assert isinstance(token, WORD) and token.value == "abc"
     assert token.offset == 1
@@ -446,7 +475,7 @@ def test_empty_token_list_continues_to_the_next_match() -> None:
 
 def test_empty_input_without_an_eof_rule() -> None:
     """Check that the first read exhausts empty input without an EOF rule."""
-    buf = word_lexer.lex("start", "")
+    buf = word_lexer.start("start", "")
     assert buf.state is None
     assert buf.src == ""
     with pytest.raises(StopIteration):
@@ -458,7 +487,7 @@ def test_empty_input_emits_all_final_tokens_once() -> None:
     """Checks that an empty input yields each token from its EOF rule once."""
     end = Mock(return_value=[WORD(value, lineno=1, offset=0) for value in ("a", "b")])
     lexer = Lexer[None]({"start": [(r"$", end)]})
-    buf = lexer.lex("start", "")
+    buf = lexer.start("start", "")
     first = next(buf)
     assert isinstance(first, WORD) and first.value == "a"
     assert buf.src is None
@@ -472,7 +501,7 @@ def test_empty_input_emits_all_final_tokens_once() -> None:
 
 def test_unknown_initial_mode_is_rejected_on_first_read() -> None:
     """Check that even empty input validates the mode on the first read."""
-    buf = word_lexer.lex("unknown", "")
+    buf = word_lexer.start("unknown", "")
     with pytest.raises(LexingError, match="unknown") as error:
         next(buf)
     assert (error.value.lineno, error.value.offset) == (1, 0)
@@ -480,7 +509,7 @@ def test_unknown_initial_mode_is_rejected_on_first_read() -> None:
 
 def test_initial_mode_can_be_corrected_before_first_read() -> None:
     """Check that the first match uses the current mode."""
-    buf = word_lexer.lex("unknown", "abc")
+    buf = word_lexer.start("unknown", "abc")
     buf.mode = "start"
     token = next(buf)
     assert isinstance(token, WORD) and token.value == "abc"
@@ -488,7 +517,7 @@ def test_initial_mode_can_be_corrected_before_first_read() -> None:
 
 def test_invalid_mode_is_rejected_at_the_next_match() -> None:
     """Check that the next match validates the mode before consuming input."""
-    buf = word_lexer.lex("start", "abc def")
+    buf = word_lexer.start("start", "abc def")
     next(buf)
     buf.mode = "unknown"
     with pytest.raises(LexingError) as error:
@@ -503,7 +532,7 @@ def test_invalid_mode_is_rejected_at_the_next_match() -> None:
 def test_buffer_stays_exhausted_after_handler_failure() -> None:
     """Checks that iteration ends after a handler raises an exception."""
     fail = Mock(side_effect=ValueError("invalid token"))
-    buf = Lexer[None]({"start": [(r"!", fail), (r"\w+", WORD)]}).lex("start", "!abc")
+    buf = Lexer[None]({"start": [(r"!", fail), (r"\w+", WORD)]}).start("start", "!abc")
     with pytest.raises(ValueError, match="invalid token"):
         next(buf)
     with pytest.raises(StopIteration):
@@ -513,7 +542,9 @@ def test_buffer_stays_exhausted_after_handler_failure() -> None:
 def test_handler_cannot_reenter_the_same_buffer() -> None:
     """Check that a recursive read raises a Plare error and ends iteration."""
     handler = Mock()
-    buf = Lexer[None]({"start": [(r"!", handler), (r"\w+", WORD)]}).lex("start", "!abc")
+    buf = Lexer[None]({"start": [(r"!", handler), (r"\w+", WORD)]}).start(
+        "start", "!abc"
+    )
     # The handler tries to read its return value from the same buffer.
     handler.side_effect = buf
     with pytest.raises(PlareException) as error:
@@ -527,9 +558,78 @@ def test_handler_stop_iteration_is_not_end_of_input() -> None:
     """Check that a handler cannot silently truncate the token stream."""
     cause = StopIteration("invalid token")
     fail = Mock(side_effect=cause)
-    buf = Lexer[None]({"start": [(r"!", fail), (r"\w+", WORD)]}).lex("start", "!abc")
+    buf = Lexer[None]({"start": [(r"!", fail), (r"\w+", WORD)]}).start("start", "!abc")
     with pytest.raises(PlareRuntimeError) as error:
         next(buf)
     assert error.value.__cause__ is cause
     with pytest.raises(StopIteration):
         next(buf)
+
+
+# ---------------------------------------------------------------------------
+# Section 7: Generator compatibility
+# ---------------------------------------------------------------------------
+
+
+def test_lex_uses_current_rules_between_matches() -> None:
+    lexer = Lexer[None]({"start": [(r"[a-z]+", WORD)]})
+    tokens = lexer.lex("start", "abc42")
+    assert isinstance(next(tokens), WORD)
+    lexer.patterns = Lexer[None]({"start": [(r"\d+", NUM_A)]}).patterns
+    assert isinstance(next(tokens), NUM_A)
+
+
+def test_lex_creates_state_only_when_the_generator_is_read() -> None:
+    factory = Mock(side_effect=Counter)
+    lexer = Lexer[Counter]({"start": [(r".", count_word)]}, factory)
+    unused = lexer.lex("start", "ab")
+    unused.close()
+    tokens = lexer.lex(var="start", src="ab")
+    factory.assert_not_called()
+    assert isinstance(tokens, GeneratorType)
+    assert tokens.send(None).offset == 0
+    factory.assert_called_once_with()
+    tokens.close()
+    with pytest.raises(StopIteration):
+        next(tokens)
+
+
+def test_lex_can_throw_into_a_multi_token_match() -> None:
+    lexer = Lexer[None]({"start": [(r"[a-z]+", split_letters)]})
+    tokens = lexer.lex("start", "abc")
+    assert next(tokens).offset == 0
+    assert tokens.send(None).offset == 1
+    with pytest.raises(ValueError, match="cancel"):
+        tokens.throw(ValueError("cancel"))
+    with pytest.raises(StopIteration):
+        next(tokens)
+
+
+def test_lex_rejects_reentry_with_a_generator_error() -> None:
+    handler = Mock()
+    lexer = Lexer[None]({"start": [(r"!", handler)]})
+    tokens = lexer.lex("start", "!")
+    handler.side_effect = tokens
+    with pytest.raises(ValueError):
+        next(tokens)
+    with pytest.raises(StopIteration):
+        next(tokens)
+
+
+@pytest.mark.parametrize("mode", ["missing", "start"])
+def test_lex_preserves_key_error_for_unknown_modes(mode: str) -> None:
+    lexer = Lexer[None]({"start": [(r"!", "missing")]})
+    tokens = lexer.lex(mode, "!")
+    with pytest.raises(KeyError, match="missing"):
+        next(tokens)
+
+
+def test_lex_reports_stop_iteration_from_a_handler_as_runtime_error() -> None:
+    cause = StopIteration("invalid token")
+    lexer = Lexer[None]({"start": [(r"!", Mock(side_effect=cause))]})
+    tokens = lexer.lex("start", "!")
+    with pytest.raises(RuntimeError) as error:
+        next(tokens)
+    assert error.value.__cause__ is cause
+    with pytest.raises(StopIteration):
+        next(tokens)
