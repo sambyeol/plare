@@ -13,7 +13,7 @@ from plare.exception import LexingError, PlareRuntimeError
 from plare.token import Token
 from plare.utils import logger
 
-type _Handler[T] = (
+type LexerHandler[T] = (
     Callable[[str, T, int, int], Token | str | list[Token]] | type[Token] | str
 )
 
@@ -38,7 +38,7 @@ class Lexer[T]:
 
     def __init__(
         self,
-        patterns: dict[str, list[tuple[str, _Handler[T]]]],
+        patterns: dict[str, list[tuple[str, LexerHandler[T]]]],
         state_factory: Callable[[], T] = lambda: None,
     ) -> None:
         """Compile the rules for each lexer mode.
@@ -68,7 +68,7 @@ class Lexer[T]:
         buf = LexBuffer(self, var, src)
         # Yield matches directly so Python handles send() and generator errors.
         while buf.src is not None:
-            result = _match(buf, buf.src, self.patterns[buf.mode])
+            result = match_rule(buf, buf.src, self.patterns[buf.mode])
             if isinstance(result, Token):
                 yield result
             elif isinstance(result, list):
@@ -170,7 +170,7 @@ class LexBuffer[T](Iterator[Token]):
                         f"Unknown lexer mode {self.mode!r}", self.lineno, self.offset
                     )
 
-                result = _match(self, src, patterns)
+                result = match_rule(self, src, patterns)
                 if isinstance(result, Token):
                     return result
                 if isinstance(result, list):
@@ -188,8 +188,8 @@ class LexBuffer[T](Iterator[Token]):
         raise StopIteration
 
 
-def _match[T](
-    buf: LexBuffer[T], src: str, patterns: list[tuple[re.Pattern[str], _Handler[T]]]
+def match_rule[T](
+    buf: LexBuffer[T], src: str, patterns: list[tuple[re.Pattern[str], LexerHandler[T]]]
 ) -> Token | list[Token] | None:
     """Consume one match and return the tokens it produced, if any."""
     for regex, handler in patterns:
