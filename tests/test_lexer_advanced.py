@@ -421,6 +421,35 @@ def split_letters(text: str, state: None, lineno: int, offset: int) -> list[Toke
     return [WORD(c, lineno=lineno, offset=offset + i) for i, c in enumerate(text)]
 
 
+def test_match_rule_consumes_one_match_at_a_time() -> None:
+    """A mode switch, a multi-token match and EOF each take one call."""
+    lexer = Lexer[None](
+        {
+            "start": [(r"\n", "letters")],
+            "letters": [(r"[a-z]+", split_letters), (r"$", WORD)],
+        }
+    )
+    buf = lexer.start("start", "\nab")
+    assert buf.match_rule() is None
+    assert (buf.mode, buf.lineno, buf.offset) == ("letters", 2, 0)
+
+    letters = buf.match_rule()
+    assert isinstance(letters, list)
+    assert [token.offset for token in letters] == [0, 1]
+    end = buf.match_rule()
+    assert isinstance(end, WORD) and (end.lineno, end.offset) == (2, 2)
+    assert buf.match_rule() is None
+
+
+def test_match_rule_reports_unknown_mode_at_current_position() -> None:
+    buf = word_lexer.start("start", "abc")
+    assert isinstance(buf.match_rule(), WORD)
+    buf.mode = "missing"
+    with pytest.raises(LexingError, match="missing") as error:
+        buf.match_rule()
+    assert (error.value.lineno, error.value.offset) == (1, 3)
+
+
 def test_mode_change_preserves_tokens_from_a_single_match() -> None:
     """Checks that a mode change preserves tokens already produced by a match."""
     lexer = Lexer[None](
@@ -540,6 +569,14 @@ def test_handler_stop_iteration_is_not_end_of_input() -> None:
 # ---------------------------------------------------------------------------
 # Section 7: Generator compatibility
 # ---------------------------------------------------------------------------
+
+
+def test_lex_uses_current_rules_between_matches() -> None:
+    lexer = Lexer[None]({"start": [(r"[a-z]+", WORD)]})
+    tokens = lexer.lex("start", "abc42")
+    assert isinstance(next(tokens), WORD)
+    lexer.patterns = Lexer[None]({"start": [(r"\d+", NUM_A)]}).patterns
+    assert isinstance(next(tokens), NUM_A)
 
 
 def test_lex_creates_state_only_when_the_generator_is_read() -> None:

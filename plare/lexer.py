@@ -68,7 +68,11 @@ class Lexer[T]:
         buf = LexBuffer(self, var, src)
         # Yield matches directly so Python handles send() and generator errors.
         while buf.src is not None:
-            result = match_rule(buf, buf.src, self.patterns[buf.mode])
+            # A caller can replace the lexer's rules between reads.
+            buf.patterns = self.patterns
+            if buf.mode not in buf.patterns:
+                raise KeyError(buf.mode)
+            result = buf.match_rule()
             if isinstance(result, Token):
                 yield result
             elif isinstance(result, list):
@@ -160,17 +164,10 @@ class LexBuffer[T](Iterator[Token]):
                 if token is not None:
                     return token
 
-                src = self.src
-                if src is None:
+                if self.src is None:
                     break
 
-                patterns = self.patterns.get(self.mode)
-                if patterns is None:
-                    raise LexingError(
-                        f"Unknown lexer mode {self.mode!r}", self.lineno, self.offset
-                    )
-
-                result = match_rule(self, src, patterns)
+                result = self.match_rule()
                 if isinstance(result, Token):
                     return result
                 if isinstance(result, list):
@@ -187,44 +184,65 @@ class LexBuffer[T](Iterator[Token]):
             self.running = False
         raise StopIteration
 
+    def match_rule(self) -> Token | list[Token] | None:
+        """Consume one match in the current mode and advance the input position.
 
-def match_rule[T](
-    buf: LexBuffer[T], src: str, patterns: list[tuple[re.Pattern[str], LexerHandler[T]]]
-) -> Token | list[Token] | None:
-    """Consume one match and return the tokens it produced, if any."""
-    for regex, handler in patterns:
-        match = regex.match(src)
-        if match is not None:
-            break
-    else:
-        if len(src) == 0:
-            # Reaching EOF without a matching rule ends iteration normally.
-            buf.src = None
+        Only iteration drains pending tokens from previous matches.
+
+        Returns:
+            The token or list of tokens from this match, or None for a mode
+            change or the end of input.
+
+        Raises:
+            LexingError: If the current mode is unknown or no rule matches.
+        """
+        src = self.src
+        if src is None:
             return None
 
-        raise LexingError(f"Unexpected character: {src[0]}", buf.lineno, buf.offset)
+        patterns = self.patterns.get(self.mode)
+        if patterns is None:
+            raise LexingError(
+                f"Unknown lexer mode {self.mode!r}", self.lineno, self.offset
+            )
 
-    matched = match.group(0)
-    logger.debug("Pattern matched: %s (from %s), %s", regex, buf.mode, repr(matched))
-    # Keep "" for one final match at EOF, then set src to None.
-    buf.src = src[len(matched) :] if len(src) > 0 else None
+        for regex, handler in patterns:
+            match = regex.match(src)
+            if match is not None:
+                break
+        else:
+            if len(src) == 0:
+                # Reaching EOF without a matching rule ends iteration normally.
+                self.src = None
+                return None
 
-    lineno, offset = buf.lineno, buf.offset
-    newlines = matched.count("\n")
-    if newlines:
-        buf.lineno += newlines
-        buf.offset = len(matched) - matched.rindex("\n") - 1
-    else:
-        buf.offset += len(matched)
+            raise LexingError(
+                f"Unexpected character: {src[0]}", self.lineno, self.offset
+            )
 
-    if isinstance(handler, type):
-        return handler(matched, lineno=lineno, offset=offset)
-    result = (
-        handler
-        if isinstance(handler, str)
-        else handler(matched, buf.state, lineno, offset)
-    )
-    if isinstance(result, (Token, list)):
-        return result
-    buf.mode = result
-    return None
+        matched = match.group(0)
+        logger.debug(
+            "Pattern matched: %s (from %s), %s", regex, self.mode, repr(matched)
+        )
+        # Keep "" for one final match at EOF, then set src to None.
+        self.src = src[len(matched) :] if len(src) > 0 else None
+
+        lineno, offset = self.lineno, self.offset
+        newlines = matched.count("\n")
+        if newlines:
+            self.lineno += newlines
+            self.offset = len(matched) - matched.rindex("\n") - 1
+        else:
+            self.offset += len(matched)
+
+        if isinstance(handler, type):
+            return handler(matched, lineno=lineno, offset=offset)
+        result = (
+            handler
+            if isinstance(handler, str)
+            else handler(matched, self.state, lineno, offset)
+        )
+        if isinstance(result, (Token, list)):
+            return result
+        self.mode = result
+        return None
