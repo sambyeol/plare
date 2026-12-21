@@ -13,4 +13,4 @@ See ``examples/calc/calc.py`` and ``examples/sum_of_list/sum.py`` for
 end-to-end usage examples.
 """
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
