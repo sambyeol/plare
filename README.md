@@ -62,6 +62,8 @@ assert isinstance(result, Exp)
 print(result.value)  # 3
 ```
 
+`lexer.lex(mode, source)` returns a generator. To choose the lexer mode between matches, use `buf = lexer.start(mode, source)` and set `buf.mode` before reading the next token. Tokens already produced by the previous match are returned first.
+
 ## Examples
 
 - [`examples/calc/`](examples/calc/) — integer arithmetic with operator precedence
